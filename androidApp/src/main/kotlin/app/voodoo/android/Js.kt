@@ -198,7 +198,7 @@ object Js {
     const val PICKER = """
 (function(){
   if (window.__vooPickStop) window.__vooPickStop(false);
-  var sel = new Map(), previewing = false, changed = [];
+  var sel = new Map(), previewing = false, changed = [], last = null, trail = [];
   var SKIP = {SCRIPT:1, STYLE:1, NOSCRIPT:1, LINK:1, META:1};
   function cssPath(el){
     if (el.id && document.querySelectorAll('#' + CSS.escape(el.id)).length === 1) return '#' + CSS.escape(el.id);
@@ -249,10 +249,30 @@ object Js {
     if (previewing) return;
     var el = e.target;
     if (!el || el === document.documentElement || el === document.body) return;
-    if (sel.has(el)) { outline(el, false); sel.delete(el); }
-    else { sel.set(el, cssPath(el)); outline(el, true); }
+    if (sel.has(el)) { outline(el, false); sel.delete(el); last = null; trail = []; }
+    else { sel.set(el, cssPath(el)); outline(el, true); last = el; trail = []; }
     window.VooDooBridge.picked(sel.size);
   }
+  // Subir al contenedor padre del último elemento tocado (varias veces seguidas = abuelo, fila entera...).
+  window.__vooPickUp = function(){
+    if (previewing || !last || !sel.has(last)) return sel.size;
+    var p = last.parentElement;
+    while (p && sel.has(p)) p = p.parentElement;
+    if (!p || p === document.body || p === document.documentElement) return sel.size;
+    outline(last, false); sel.delete(last);
+    trail.push(last);
+    sel.set(p, cssPath(p)); outline(p, true); last = p;
+    p.scrollIntoView({block: 'nearest', inline: 'nearest'});
+    return sel.size;
+  };
+  // Volver al nivel anterior (hijo) si me he pasado subiendo.
+  window.__vooPickDown = function(){
+    if (previewing || !last || !trail.length) return sel.size;
+    var c = trail.pop();
+    outline(last, false); sel.delete(last);
+    sel.set(c, cssPath(c)); outline(c, true); last = c;
+    return sel.size;
+  };
   window.__vooPickPreview = function(on){
     if (on === previewing) return;
     previewing = on;

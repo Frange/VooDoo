@@ -219,6 +219,15 @@ class BrowserState(private val activity: Activity, private val manager: BrowserM
         webView.evaluateJavascript("window.__vooPickPreview && window.__vooPickPreview($previewing)", null)
     }
 
+    /** Sube del último bloque tocado a su contenedor padre (para quitar la fila/sección entera). */
+    fun pickParent() {
+        webView.evaluateJavascript("window.__vooPickUp ? window.__vooPickUp() : 0") { r -> r?.toIntOrNull()?.let { pickCount = it } }
+    }
+
+    fun pickChild() {
+        webView.evaluateJavascript("window.__vooPickDown ? window.__vooPickDown() : 0") { r -> r?.toIntOrNull()?.let { pickCount = it } }
+    }
+
     fun cancelPicking() {
         webView.evaluateJavascript("window.__vooPickStop && window.__vooPickStop(false)", null)
         picking = false; previewing = false; pickCount = 0

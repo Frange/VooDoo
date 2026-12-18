@@ -173,12 +173,13 @@ private fun UrlBar(
 ) {
     var tfv by remember(state.url) { mutableStateOf(androidx.compose.ui.text.input.TextFieldValue(state.url)) }
     val focus = LocalFocusManager.current
+    var editing by remember { mutableStateOf(false) }
     Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-        IconButton(onClick = { state.back() }, enabled = state.canGoBack) { Icon(Icons.Default.ArrowBack, "Atrás") }
+        if (!editing) IconButton(onClick = { state.back() }, enabled = state.canGoBack) { Icon(Icons.Default.ArrowBack, "Atrás") }
         Surface(
             shape = RoundedCornerShape(24.dp),
             color = MaterialTheme.colorScheme.surfaceVariant,
-            modifier = Modifier.weight(1f).height(44.dp),
+            modifier = Modifier.weight(1f).height(if (editing) 44.dp else 38.dp).padding(horizontal = if (editing) 4.dp else 0.dp),
         ) {
             Row(Modifier.padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
                 Icon(
@@ -195,6 +196,7 @@ private fun UrlBar(
                     keyboardOptions = KeyboardOptions(imeAction = ImeAction.Go, keyboardType = KeyboardType.Uri),
                     keyboardActions = KeyboardActions(onGo = { focus.clearFocus(); state.go(tfv.text) }),
                     modifier = Modifier.weight(1f).onFocusChanged {
+                        editing = it.isFocused
                         if (it.isFocused) {
                             tfv = tfv.copy(selection = androidx.compose.ui.text.TextRange(0, tfv.text.length))
                             onQuery(tfv.text)
@@ -209,16 +211,19 @@ private fun UrlBar(
                 )
             }
         }
-        if (state.hasPage) {
+        if (!editing && state.hasPage) {
+            IconButton(onClick = { state.startPicking() }) { Icon(Icons.Default.HideSource, "Ocultar elemento") }
+        }
+        if (!editing && state.hasPage) {
             IconButton(onClick = { state.reloadOrStop() }) { Icon(if (state.loading) Icons.Default.Close else Icons.Default.Refresh, "Recargar") }
         }
-        IconButton(onClick = { manager.switcherOpen = true }) {
+        if (!editing) IconButton(onClick = { manager.switcherOpen = true }) {
             Box(
                 Modifier.size(24.dp).border(2.dp, MaterialTheme.colorScheme.onSurface, RoundedCornerShape(6.dp)),
                 contentAlignment = Alignment.Center,
             ) { Text("${manager.tabs.size}", style = MaterialTheme.typography.labelMedium) }
         }
-        Box {
+        if (!editing) Box {
             IconButton(onClick = { setMenu(true) }) {
                 BadgedBox(badge = { if (state.blockedCount > 0) Badge { Text("${state.blockedCount}") } }) { Icon(Icons.Default.Shield, "Protección") }
             }
@@ -389,10 +394,16 @@ private fun PickBanner(state: BrowserState) {
                 when {
                     state.previewing -> "Así quedaría la página. ¿Guardar?"
                     state.pickCount == 0 -> "Toca los bloques que quieras ocultar (vuelve a tocar para quitar)"
-                    else -> "${state.pickCount} seleccionado${if (state.pickCount == 1) "" else "s"}"
+                    else -> "${state.pickCount} seleccionado${if (state.pickCount == 1) "" else "s"}. «Subir» amplía al contenedor padre del último tocado"
                 },
                 style = MaterialTheme.typography.bodySmall,
             )
+            if (state.pickCount > 0 && !state.previewing) {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                    OutlinedButton(onClick = { state.pickParent() }) { Icon(Icons.Default.ArrowUpward, null, Modifier.size(18.dp)); Spacer(Modifier.width(4.dp)); Text("Subir (padre)") }
+                    OutlinedButton(onClick = { state.pickChild() }) { Icon(Icons.Default.ArrowDownward, null, Modifier.size(18.dp)); Spacer(Modifier.width(4.dp)); Text("Bajar") }
+                }
+            }
             Row(horizontalArrangement = Arrangement.End, modifier = Modifier.fillMaxWidth()) {
                 TextButton(onClick = { state.cancelPicking() }) { Text("Cancelar") }
                 TextButton(onClick = { state.togglePreview() }, enabled = state.pickCount > 0) { Text(if (state.previewing) "Seguir editando" else "Vista previa") }

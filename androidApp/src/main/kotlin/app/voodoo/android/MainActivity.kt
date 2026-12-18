@@ -51,21 +51,25 @@ class MainActivity : FragmentActivity() {
             }.onFailure { deleteCb = null; cb(false) }
         }
 
-        // Comprobar actualizaciones una vez al abrir, si hay repo y token configurados.
-        lifecycleScope.launch {
-            if (Graph.settings.flow.value.updateRepo.isNotBlank() && Graph.secrets.has("github_token")) Graph.updater.check()
-        }
 
         setContent {
             LockGate(this) {
                 VooDooApp(Graph.platform) { openDownloads ->
                     BrowserScreen(browser, Graph.platform, openDownloads)
                 }
+                UpdateGate()
             }
         }
     }
 
-    override fun onStart() { super.onStart(); browser.onStart(); Graph.engine.clearCompletedNotice() }
+    override fun onStart() {
+        super.onStart()
+        // Actualización automática y obligatoria: al abrir/volver a la app (máx. cada 5 min) se comprueba la última release.
+        lifecycleScope.launch {
+            if (Graph.settings.flow.value.updateRepo.isNotBlank()) Graph.updater.checkAndApply()
+        }
+        browser.onStart(); Graph.engine.clearCompletedNotice()
+    }
     override fun onStop() { browser.onStop(); super.onStop() }
     override fun onDestroy() { GalleryBridge.requestPermission = null; GalleryBridge.requestDelete = null; browser.destroy(); BrowserHolder.current = null; super.onDestroy() }
 }

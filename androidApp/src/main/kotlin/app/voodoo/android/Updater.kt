@@ -31,6 +31,11 @@ class Updater(
     val state: StateFlow<UpdateState> = _state.asStateFlow()
 
     private var assetId: Long = 0
+    private var lastCheck = 0L
+
+    /** Versión que hay que instalar obligatoriamente (null si no hay actualización pendiente). */
+    @Volatile var pendingVersion: String? = null
+        private set
     private val apk = File(ctx.cacheDir, "updates/voodoo-update.apk")
 
     private fun api(path: String, accept: String = "application/vnd.github+json"): Request.Builder {
@@ -44,7 +49,32 @@ class Updater(
             .header("X-GitHub-Api-Version", "2022-11-28")
     }
 
+    /** Comprueba y, si hay una release nueva, la descarga e instala sola (actualización obligatoria). */
+    suspend fun checkAndApply(force: Boolean = false) {
+        val s = _state.value
+        if (s is UpdateState.Checking || s is UpdateState.Downloading) return
+        if (!force && pendingVersion == null && System.currentTimeMillis() - lastCheck < 5 * 60_000) return
+        check()
+        if (_state.value is UpdateState.Available) {
+            download()
+            if (_state.value is UpdateState.ReadyToInstall) install()
+        }
+    }
+
+    /** Reintento desde la pantalla obligatoria: descarga si falta el APK e instala. */
+    suspend fun retry() {
+        if (pendingVersion == null) { checkAndApply(force = true); return }
+        if (!apk.exists() || _state.value !is UpdateState.ReadyToInstall) {
+            if (assetId == 0L) check()
+            if (_state.value is UpdateState.Available || assetId != 0L) download()
+        }
+        if (_state.value is UpdateState.ReadyToInstall) install()
+    }
+
+    fun fail(message: String) { _state.value = UpdateState.Error(message) }
+
     suspend fun check() = withContext(Dispatchers.IO) {
+        lastCheck = System.currentTimeMillis()
         _state.value = UpdateState.Checking
         _state.value = try {
             val body = http.newCall(api("releases/latest").build()).execute().use {
@@ -59,8 +89,9 @@ class Updater(
                 ?: throw IOException("La release $tag no incluye un .apk")
             assetId = asset["id"]!!.jsonPrimitive.long
             if (newer(tag, BuildConfig.VERSION_NAME)) {
+                pendingVersion = tag.removePrefix("v")
                 UpdateState.Available(tag.removePrefix("v"), body["body"]?.jsonPrimitive?.contentOrNull.orEmpty())
-            } else UpdateState.UpToDate
+            } else { pendingVersion = null; UpdateState.UpToDate }
         } catch (e: Exception) {
             UpdateState.Error(e.message ?: "Error al comprobar")
         }
@@ -97,6 +128,8 @@ class Updater(
         try {
             val installer = ctx.packageManager.packageInstaller
             val params = PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL)
+            // Android 12+: si VooDoo ya es el instalador de esta app, actualiza sin pedir confirmación.
+            if (android.os.Build.VERSION.SDK_INT >= 31) params.setRequireUserAction(PackageInstaller.SessionParams.USER_ACTION_NOT_REQUIRED)
             val id = installer.createSession(params)
             installer.openSession(id).use { s ->
                 FileInputStream(apk).use { input ->
