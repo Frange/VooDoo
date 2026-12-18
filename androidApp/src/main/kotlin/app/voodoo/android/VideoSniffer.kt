@@ -49,7 +49,9 @@ class VideoSniffer(private val http: OkHttpClient) {
     fun maybeOfferByUrl(url: String) {
         val path = url.substringBefore('?').substringBefore('#').lowercase()
         val ext = path.substringAfterLast('.', "")
-        if (ext == "m3u8" || ext in directExt) offer(url, "net", null)
+        // También listas HLS con la extensión en la query (p. ej. /play?file=a.m3u8 o ?format=m3u8).
+        val hlsInQuery = url.substringAfter('?', "").lowercase().contains("m3u8")
+        if (ext == "m3u8" || ext in directExt || hlsInQuery) offer(url, "net", null)
     }
 
     fun offer(url: String, source: String, title: String?) {
@@ -61,7 +63,7 @@ class VideoSniffer(private val http: OkHttpClient) {
         scope.launch {
             runCatching {
                 val path = key.substringBefore('?').lowercase()
-                if (path.endsWith(".m3u8")) probeHls(key, page) else probeDirect(key, page)
+                if (path.endsWith(".m3u8") || key.substringAfter('?', "").lowercase().contains("m3u8")) probeHls(key, page) else probeDirect(key, page)
             }
         }
     }

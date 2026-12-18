@@ -209,6 +209,11 @@ private fun UrlBar(
                         }
                     },
                 )
+                if (editing && tfv.text.isNotEmpty()) {
+                    IconButton(onClick = { tfv = androidx.compose.ui.text.input.TextFieldValue(""); onQuery("") }, modifier = Modifier.size(32.dp)) {
+                        Icon(Icons.Default.Close, "Borrar dirección", Modifier.size(18.dp))
+                    }
+                }
             }
         }
         if (!editing && state.hasPage) {

@@ -16,6 +16,15 @@ class BrowserManager(private val activity: Activity) {
     init {
         BrowserHolder.current = this
         tabs += BrowserState(activity, this)
+        // Muchas webs piden el vídeo desde un service worker: esas peticiones no pasan por la pestaña, se miran aquí.
+        runCatching {
+            android.webkit.ServiceWorkerController.getInstance().setServiceWorkerClient(object : android.webkit.ServiceWorkerClient() {
+                override fun shouldInterceptRequest(request: android.webkit.WebResourceRequest): android.webkit.WebResourceResponse? {
+                    runCatching { tabs.getOrNull(currentIndex)?.sniffer?.maybeOfferByUrl(request.url.toString()) }
+                    return null
+                }
+            })
+        }
     }
 
     fun newTab(url: String? = null, select: Boolean = true) {

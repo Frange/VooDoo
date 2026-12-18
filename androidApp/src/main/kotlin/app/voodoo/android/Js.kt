@@ -46,7 +46,7 @@ object Js {
       B().report(new URL(u, location.href).href, k || '', document.title || '');
     } catch(e){}
   }
-  var VIDEO_RE = /\.(m3u8|mp4|webm|mov|m4v|mkv)(\?|#|$)/i;
+  var VIDEO_RE = /\.(m3u8|mp4|webm|mov|m4v|mkv)(\?|#|$)|[?&=\/]m3u8\b/i;
   function scan(){
     try {
       document.querySelectorAll('video, video source, audio source').forEach(function(e){
