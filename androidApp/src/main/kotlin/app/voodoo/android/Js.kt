@@ -337,6 +337,10 @@ object Js {
   }
   try {
     out.push('VISTA ' + W + 'x' + H + ' dpr=' + devicePixelRatio + ' zoom=' + (window.visualViewport ? visualViewport.scale : 1));
+    var mv = document.querySelector('meta[name=viewport]');
+    out.push('META_VIEWPORT ' + (mv ? mv.getAttribute('content') : '(no hay)') + '  screen=' + screen.width + 'x' + screen.height +
+      '  scroll=' + document.documentElement.scrollWidth + 'x' + document.documentElement.scrollHeight +
+      (window.visualViewport ? '  vv=' + Math.round(visualViewport.width) + 'x' + Math.round(visualViewport.height) + '@' + Math.round(visualViewport.offsetLeft) + ',' + Math.round(visualViewport.offsetTop) : ''));
     out.push('HTML ' + d(document.documentElement));
     out.push('BODY ' + d(document.body));
     var all = document.body.getElementsByTagName('*'), n = 0;
@@ -351,6 +355,12 @@ object Js {
     for (var j = 0; j < m.length && j < 14; j++) out.push('MODAL ' + d(m[j]));
     var pts = [[0.5, 0.5], [0.5, 0.25], [0.5, 0.75]];
     pts.forEach(function(p){ var t = document.elementFromPoint(W * p[0], H * p[1]); if (t) out.push('EN ' + Math.round(p[0] * 100) + '%,' + Math.round(p[1] * 100) + '% ' + d(t)); });
+    // Elementos que se salen de la pantalla (posible causa de "cortado"): primeros 8 más anchos que la vista.
+    var wide = 0;
+    for (var k = 0; k < all.length && wide < 8; k++) {
+      var rr = all[k].getBoundingClientRect(), ss = getComputedStyle(all[k]);
+      if (ss.display !== 'none' && rr.width > 0 && (rr.right > W + 4 || rr.left < -4)) { out.push('FUERA ' + d(all[k])); wide++; }
+    }
     out.push('IFRAMES ' + document.querySelectorAll('iframe').length + '  DIALOG_ABIERTOS ' + document.querySelectorAll('dialog[open]').length);
   } catch(e){ out.push('ERROR analizando: ' + e.message); }
   return JSON.stringify(out);

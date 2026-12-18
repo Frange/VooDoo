@@ -199,6 +199,10 @@ class BrowserState(private val activity: Activity, private val manager: BrowserM
 
     /** Vuelca a "Diagnóstico" cómo están las capas de la página (para webs que se quedan bloqueadas). */
     fun analyzeLayers() {
+        val ws = webView.settings
+        diag("WEBVIEW ${webView.width}x${webView.height}px densidad=${webView.resources.displayMetrics.density} fuente=${webView.resources.configuration.fontScale} " +
+            "textZoom=${ws.textZoom} wideViewPort=${ws.useWideViewPort} overview=${ws.loadWithOverviewMode} escala=${webView.scale} " +
+            "ua=${ws.userAgentString.take(90)}")
         webView.evaluateJavascript(Js.ANALYZE) { raw ->
             val arr = runCatching { org.json.JSONArray(org.json.JSONTokener(raw).nextValue() as String) }.getOrNull()
             if (arr == null) diag("ANALISIS  sin resultado") else (0 until arr.length()).forEach { diag(arr.getString(it)) }
