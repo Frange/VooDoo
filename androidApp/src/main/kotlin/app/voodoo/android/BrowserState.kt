@@ -264,6 +264,10 @@ class BrowserState(private val activity: Activity, private val manager: BrowserM
             if (hasPage && webView.url != null) webView.reload()
         }
         sniffer.userAgent = ua
+        // Modo móvil: la web se maqueta al ancho real de la pantalla (si no, las webs sin viewport salen a ~980 px y
+        // todo se ve enano: avisos de cookies, paneles...). Modo escritorio: ancho de escritorio reducido para que quepa.
+        webView.settings.useWideViewPort = s.desktopMode
+        webView.settings.loadWithOverviewMode = s.desktopMode
         CookieManager.getInstance().setAcceptThirdPartyCookies(webView, s.allowThirdPartyCookies)
         if (s.blockPopups == lastPopups && s.blockAds == lastAds && s.hiddenElements == lastHidden && s.unprotectedSites == lastUnprot && scriptHandler != null) return
         lastPopups = s.blockPopups; lastAds = s.blockAds; lastHidden = s.hiddenElements; lastUnprot = s.unprotectedSites

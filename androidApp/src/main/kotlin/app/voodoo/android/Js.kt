@@ -152,6 +152,7 @@ object Js {
       // Al ocultar algo, los contenedores que se quedan vacíos también se ocultan (sin hueco). Es reversible:
       // si la web añade contenido después, el contenedor vuelve a mostrarse.
       var run = function(){
+        try { add2(); } catch(x){}
         try {
           [].slice.call(document.querySelectorAll('[data-voo-c]')).reverse().forEach(function(p){
             if (!empty(p)) p.removeAttribute('data-voo-c');
@@ -200,23 +201,44 @@ object Js {
   if (window.__vooPickStop) window.__vooPickStop(false);
   var sel = new Map(), previewing = false, changed = [], last = null, trail = [];
   var SKIP = {SCRIPT:1, STYLE:1, NOSCRIPT:1, LINK:1, META:1};
+  // Selector lo más estable posible: sin clases generadas (css-1x2y3z), sin estados (open, active) y sin posiciones
+  // salvo que no quede otro remedio, para que siga valiendo en otras páginas de la misma web.
+  function stableClass(c){
+    return /^[a-zA-Z_-][\w-]*${'$'}/.test(c) && c.length < 40 && !/\d{3,}/.test(c) &&
+      !/^(css|sc|jsx|styled|emotion|svelte|astro)[-_]?[A-Za-z0-9]{4,}${'$'}/.test(c) &&
+      !/^[A-Za-z0-9]{1,2}[_-][A-Za-z0-9]{5,}${'$'}/.test(c) &&
+      !/(^|[-_])(active|open|opened|show|shown|hidden|visible|selected|focus|focused|hover|loading|loaded|disabled|collapsed|expanded|is-[a-z]+)(${'$'}|[-_])/i.test(c);
+  }
+  function esc(v){ return v.replace(/["\\]/g, function(m){ return '\\' + m; }); }
+  function uniq(sel, el){ try { var l = document.querySelectorAll(sel); return l.length === 1 && l[0] === el; } catch(e){ return false; } }
   function cssPath(el){
-    if (el.id && document.querySelectorAll('#' + CSS.escape(el.id)).length === 1) return '#' + CSS.escape(el.id);
-    var path = [];
-    while (el && el.nodeType === 1 && el !== document.body) {
-      var s = el.tagName.toLowerCase();
-      if (el.id) { path.unshift(s + '#' + CSS.escape(el.id)); break; }
-      var cls = [].slice.call(el.classList).filter(function(c){ return /^[a-zA-Z_-][\w-]*$/.test(c) && c.length < 30; }).slice(0, 2);
-      if (cls.length) s += '.' + cls.map(CSS.escape).join('.');
-      var p = el.parentElement;
-      if (p) {
-        var same = [].filter.call(p.children, function(c){ return c.tagName === el.tagName; });
-        if (same.length > 1) s += ':nth-of-type(' + (same.indexOf(el) + 1) + ')';
-      }
-      path.unshift(s); el = p;
-      if (path.length >= 4) break;
+    var tag = el.tagName.toLowerCase(), s, i;
+    if (el.id && !/\d{4,}/.test(el.id)) { s = '#' + CSS.escape(el.id); if (uniq(s, el)) return s; }
+    var attrs = ['data-testid', 'data-test', 'data-qa', 'data-component', 'data-section', 'aria-label', 'role', 'name'];
+    for (i = 0; i < attrs.length; i++) {
+      var v = el.getAttribute(attrs[i]);
+      if (v && v.length < 60) { s = tag + '[' + attrs[i] + '="' + esc(v) + '"]'; if (uniq(s, el)) return s; }
     }
-    return path.join(' > ');
+    // Cadena de ancestros, de dentro hacia fuera, hasta que el selector apunte solo a este elemento.
+    var parts = [], cur = el, n = 0;
+    while (cur && cur.nodeType === 1 && cur !== document.body && cur !== document.documentElement && n < 8) {
+      var t = cur.tagName.toLowerCase();
+      var cls = [].filter.call(cur.classList, stableClass).slice(0, 3);
+      var part = t + (cls.length ? '.' + cls.map(CSS.escape).join('.') : '');
+      if (cur.id && !/\d{4,}/.test(cur.id) && document.querySelectorAll('#' + CSS.escape(cur.id)).length === 1) part = '#' + CSS.escape(cur.id);
+      parts.unshift(part);
+      var cand = parts.join(' > ');
+      if (uniq(cand, el) && /[.#\[]/.test(cand)) return cand;
+      // ¿Hermanos con el mismo aspecto? Se distingue por posición solo si hace falta.
+      var p = cur.parentElement;
+      if (p) {
+        var same = [].filter.call(p.children, function(c){ return c.tagName === cur.tagName && part === c.tagName.toLowerCase() + (cls.length ? '.' + [].filter.call(c.classList, stableClass).slice(0, 3).map(CSS.escape).join('.') : ''); });
+        if (same.length > 1 && part[0] !== '#') { parts[0] = part + ':nth-of-type(' + ([].filter.call(p.children, function(c){ return c.tagName === cur.tagName; }).indexOf(cur) + 1) + ')'; }
+      }
+      if (uniq(parts.join(' > '), el) && /[.#\[]/.test(parts.join(' > '))) return parts.join(' > ');
+      cur = p; n++;
+    }
+    return parts.join(' > ') || tag;
   }
   function outline(el, on){
     if (on) { if (el.__vo === undefined) el.__vo = el.style.outline; el.style.outline = '3px solid #ff3b6b'; }
