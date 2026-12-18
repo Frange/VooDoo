@@ -22,6 +22,8 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.focusProperties
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalFocusManager
@@ -74,9 +76,7 @@ fun BrowserScreen(manager: BrowserManager, platform: VooDooPlatform, onOpenDownl
             else Spacer(Modifier.height(2.dp))
             Box(Modifier.weight(1f).fillMaxWidth()) {
                 val q = query
-                if (q != null) {
-                    Suggestions(q, state.url) { target -> focus.clearFocus(); state.go(target) }
-                } else if (state.hasPage) {
+                if (state.hasPage) {
                     key(state.id) {
                         AndroidView(
                             modifier = Modifier.fillMaxSize(),
@@ -87,6 +87,7 @@ fun BrowserScreen(manager: BrowserManager, platform: VooDooPlatform, onOpenDownl
                         )
                     }
                 } else StartPage(state, platform)
+                if (q != null) Suggestions(q, state.url) { target -> focus.clearFocus(); state.go(target) }
             }
         }
 
@@ -174,6 +175,11 @@ private fun UrlBar(
     var tfv by remember(state.url) { mutableStateOf(androidx.compose.ui.text.input.TextFieldValue(state.url)) }
     val focus = LocalFocusManager.current
     var editing by remember { mutableStateOf(false) }
+    // El campo solo puede coger el foco si el usuario lo toca. Si no, el sistema se lo devolvía solo (al cargar una
+    // página, al cerrar un panel de la web…) y el panel de sugerencias tapaba la web: "pantalla ennegrecida y bloqueada".
+    var allowFocus by remember { mutableStateOf(false) }
+    val requester = remember { androidx.compose.ui.focus.FocusRequester() }
+    LaunchedEffect(allowFocus) { if (allowFocus) runCatching { requester.requestFocus() } }
     // La X solo aparece cuando el campo ya se ha ampliado del todo.
     var expanded by remember { mutableStateOf(false) }
     LaunchedEffect(editing) {
@@ -187,7 +193,8 @@ private fun UrlBar(
             color = MaterialTheme.colorScheme.surfaceVariant,
             modifier = Modifier.weight(1f).height(barHeight).padding(horizontal = if (editing) 4.dp else 0.dp),
         ) {
-            Row(Modifier.padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+          Box {
+            Row(Modifier.padding(horizontal = 12.dp).fillMaxHeight(), verticalAlignment = Alignment.CenterVertically) {
                 Icon(
                     if (state.url.startsWith("https")) Icons.Default.Lock else Icons.Default.Search, null,
                     Modifier.size(16.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -200,9 +207,10 @@ private fun UrlBar(
                     textStyle = MaterialTheme.typography.bodyMedium.copy(color = MaterialTheme.colorScheme.onSurface),
                     cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
                     keyboardOptions = KeyboardOptions(imeAction = ImeAction.Go, keyboardType = KeyboardType.Uri),
-                    keyboardActions = KeyboardActions(onGo = { focus.clearFocus(); state.go(tfv.text) }),
-                    modifier = Modifier.weight(1f).onFocusChanged {
+                    keyboardActions = KeyboardActions(onGo = { allowFocus = false; focus.clearFocus(); state.go(tfv.text) }),
+                    modifier = Modifier.weight(1f).focusRequester(requester).focusProperties { canFocus = allowFocus }.onFocusChanged {
                         editing = it.isFocused
+                        if (!it.isFocused) allowFocus = false
                         if (it.isFocused) {
                             tfv = tfv.copy(selection = androidx.compose.ui.text.TextRange(0, tfv.text.length))
                             onQuery(tfv.text)
@@ -221,6 +229,11 @@ private fun UrlBar(
                     }
                 }
             }
+            // Mientras no se edita, una capa recoge el toque y es la única vía para dar el foco al campo.
+            if (!editing) Box(Modifier.matchParentSize().clickable(
+                interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() }, indication = null,
+            ) { allowFocus = true })
+          }
         }
         if (!editing && state.hasPage) {
             IconButton(onClick = { state.startPicking() }) { Icon(Icons.Default.HideSource, "Ocultar elemento") }

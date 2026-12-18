@@ -111,6 +111,12 @@ class BrowserState(private val activity: Activity, private val manager: BrowserM
     private val defaultUa: String
 
     init {
+        // IMPRESCINDIBLE: sin esto el WebView queda con alto "wrap_content" y Chromium calcula la unidad CSS `vh` como 0.
+        // Todo panel con `max-height: 80vh` (filtros, logins, avisos de cookies, el aviso inicial de YouTube…) salía
+        // aplastado o cortado, con el fondo oscuro encima y la página bloqueada.
+        webView.layoutParams = android.view.ViewGroup.LayoutParams(
+            android.view.ViewGroup.LayoutParams.MATCH_PARENT, android.view.ViewGroup.LayoutParams.MATCH_PARENT,
+        )
         val s = webView.settings
         s.javaScriptEnabled = true
         s.domStorageEnabled = true

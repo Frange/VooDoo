@@ -34,6 +34,7 @@ class MainActivity : FragmentActivity() {
             statusBarStyle = SystemBarStyle.dark(Color.TRANSPARENT),
             navigationBarStyle = SystemBarStyle.dark(Color.TRANSPARENT),
         )
+        if (BuildConfig.DEBUG) android.webkit.WebView.setWebContentsDebuggingEnabled(true) // solo en la versión de pruebas
         browser = BrowserManager(this)
         notifPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
         bindSecureFlag(this)
@@ -78,7 +79,7 @@ class MainActivity : FragmentActivity() {
 fun bindSecureFlag(activity: FragmentActivity) {
     activity.lifecycleScope.launch {
         Graph.settings.flow.collect { s ->
-            if (s.secureScreen) activity.window.setFlags(WindowManager.LayoutParams.FLAG_SECURE, WindowManager.LayoutParams.FLAG_SECURE)
+            if (s.secureScreen && !BuildConfig.DEBUG) activity.window.setFlags(WindowManager.LayoutParams.FLAG_SECURE, WindowManager.LayoutParams.FLAG_SECURE)
             else activity.window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
         }
     }
