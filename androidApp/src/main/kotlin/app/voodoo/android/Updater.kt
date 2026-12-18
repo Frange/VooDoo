@@ -124,7 +124,42 @@ class Updater(
         }
     }
 
+    /** true si la app instalada y el APK de GitHub van firmados con claves distintas (Android no deja actualizar). */
+    @Volatile var signatureMismatch = false
+        private set
+
+    private fun signers(info: android.content.pm.PackageInfo?): Set<String> =
+        info?.signingInfo?.apkContentsSigners?.map {
+            java.security.MessageDigest.getInstance("SHA-256").digest(it.toByteArray()).joinToString("") { b -> "%02x".format(b) }
+        }?.toSet().orEmpty()
+
     fun install() {
+        // 1) Permiso para instalar apps desde VooDoo: si falta, el instalador "cierra" la app y no instala nada.
+        if (!ctx.packageManager.canRequestPackageInstalls()) {
+            _state.value = UpdateState.Error("Falta el permiso para instalar. Activa «Permitir de esta fuente» para VooDoo, vuelve a la app y pulsa Reintentar.")
+            runCatching {
+                ctx.startActivity(
+                    Intent(android.provider.Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, android.net.Uri.parse("package:${ctx.packageName}"))
+                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                )
+            }
+            return
+        }
+        // 2) Firma: una app firmada con otra clave (p. ej. el APK de pruebas) no se puede actualizar encima.
+        runCatching {
+            val pm = ctx.packageManager
+            val mine = signers(pm.getPackageInfo(ctx.packageName, android.content.pm.PackageManager.GET_SIGNING_CERTIFICATES))
+            val theirs = signers(pm.getPackageArchiveInfo(apk.path, android.content.pm.PackageManager.GET_SIGNING_CERTIFICATES))
+            if (mine.isNotEmpty() && theirs.isNotEmpty() && mine != theirs) {
+                signatureMismatch = true
+                _state.value = UpdateState.Error(
+                    "Esta instalación está firmada con otra clave (versión de pruebas) y Android no permite actualizarla encima. " +
+                        "Desinstala VooDoo e instala el APK de la última release de GitHub."
+                )
+                return
+            }
+        }
+        signatureMismatch = false
         try {
             val installer = ctx.packageManager.packageInstaller
             val params = PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL)

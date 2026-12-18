@@ -42,6 +42,16 @@ fun UpdateGate() {
                 }
                 is UpdateState.Error -> {
                     Text(s.message, color = MaterialTheme.colorScheme.error, textAlign = TextAlign.Center)
+                    Text("Instalada: ${BuildConfig.VERSION_NAME}  ·  Nueva: $pending", style = MaterialTheme.typography.bodySmall)
+                    val ctx = androidx.compose.ui.platform.LocalContext.current
+                    if (Graph.updater.signatureMismatch) {
+                        Button(onClick = {
+                            ctx.startActivity(
+                                android.content.Intent(android.content.Intent.ACTION_DELETE, android.net.Uri.parse("package:${ctx.packageName}"))
+                                    .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+                            )
+                        }) { Text("Desinstalar esta versión") }
+                    }
                     Button(onClick = { scope.launch { Graph.updater.retry() } }) { Text("Reintentar") }
                 }
                 else -> {}

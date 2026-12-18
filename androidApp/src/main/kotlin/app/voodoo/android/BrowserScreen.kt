@@ -174,12 +174,18 @@ private fun UrlBar(
     var tfv by remember(state.url) { mutableStateOf(androidx.compose.ui.text.input.TextFieldValue(state.url)) }
     val focus = LocalFocusManager.current
     var editing by remember { mutableStateOf(false) }
+    // La X solo aparece cuando el campo ya se ha ampliado del todo.
+    var expanded by remember { mutableStateOf(false) }
+    LaunchedEffect(editing) {
+        if (editing) { kotlinx.coroutines.delay(220); expanded = true } else expanded = false
+    }
+    val barHeight by androidx.compose.animation.core.animateDpAsState(if (editing) 44.dp else 38.dp, androidx.compose.animation.core.tween(180), label = "urlH")
     Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
         if (!editing) IconButton(onClick = { state.back() }, enabled = state.canGoBack) { Icon(Icons.Default.ArrowBack, "Atrás") }
         Surface(
             shape = RoundedCornerShape(24.dp),
             color = MaterialTheme.colorScheme.surfaceVariant,
-            modifier = Modifier.weight(1f).height(if (editing) 44.dp else 38.dp).padding(horizontal = if (editing) 4.dp else 0.dp),
+            modifier = Modifier.weight(1f).height(barHeight).padding(horizontal = if (editing) 4.dp else 0.dp),
         ) {
             Row(Modifier.padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
                 Icon(
@@ -209,7 +215,7 @@ private fun UrlBar(
                         }
                     },
                 )
-                if (editing && tfv.text.isNotEmpty()) {
+                if (editing && expanded && tfv.text.isNotEmpty()) {
                     IconButton(onClick = { tfv = androidx.compose.ui.text.input.TextFieldValue(""); onQuery("") }, modifier = Modifier.size(32.dp)) {
                         Icon(Icons.Default.Close, "Borrar dirección", Modifier.size(18.dp))
                     }
