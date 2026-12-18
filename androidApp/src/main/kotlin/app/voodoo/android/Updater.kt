@@ -1,0 +1,127 @@
+package app.voodoo.android
+
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageInstaller
+import android.app.PendingIntent
+import app.voodoo.model.UpdateState
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.*
+import okhttp3.Request
+import java.io.File
+import java.io.FileInputStream
+import java.io.IOException
+
+/**
+ * Actualizador contra las Releases de un repo PRIVADO de GitHub.
+ * Necesita un token de solo lectura (fine-grained, permiso "Contents: read") guardado cifrado en el Keystore.
+ * Las releases deben llevar un .apk firmado SIEMPRE con la misma clave, o Android rechazará la actualización.
+ */
+class Updater(
+    private val ctx: Context,
+    private val http: okhttp3.OkHttpClient,
+    private val settings: SettingsRepository,
+    private val secrets: SecretStore,
+) {
+    private val _state = MutableStateFlow<UpdateState>(UpdateState.Idle)
+    val state: StateFlow<UpdateState> = _state.asStateFlow()
+
+    private var assetId: Long = 0
+    private val apk = File(ctx.cacheDir, "updates/voodoo-update.apk")
+
+    private fun api(path: String, accept: String = "application/vnd.github+json"): Request.Builder {
+        val repo = settings.flow.value.updateRepo
+        val token = secrets.get("github_token") ?: throw IOException("Falta el token de GitHub")
+        if (!Regex("[\\w.-]+/[\\w.-]+").matches(repo)) throw IOException("Repositorio no válido (usuario/repo)")
+        return Request.Builder().url("https://api.github.com/repos/$repo/$path")
+            .header("Authorization", "Bearer $token")
+            .header("Accept", accept)
+            .header("X-GitHub-Api-Version", "2022-11-28")
+    }
+
+    suspend fun check() = withContext(Dispatchers.IO) {
+        _state.value = UpdateState.Checking
+        _state.value = try {
+            val body = http.newCall(api("releases/latest").build()).execute().use {
+                if (it.code == 404) throw IOException("No hay releases (o el token no tiene acceso al repo)")
+                if (it.code == 401) throw IOException("Token no válido o caducado")
+                if (!it.isSuccessful) throw IOException("GitHub respondió ${it.code}")
+                Json.parseToJsonElement(it.body!!.string()).jsonObject
+            }
+            val tag = body["tag_name"]?.jsonPrimitive?.content ?: throw IOException("Release sin tag")
+            val asset = body["assets"]?.jsonArray?.map { it.jsonObject }
+                ?.firstOrNull { it["name"]?.jsonPrimitive?.content?.endsWith(".apk") == true }
+                ?: throw IOException("La release $tag no incluye un .apk")
+            assetId = asset["id"]!!.jsonPrimitive.long
+            if (newer(tag, BuildConfig.VERSION_NAME)) {
+                UpdateState.Available(tag.removePrefix("v"), body["body"]?.jsonPrimitive?.contentOrNull.orEmpty())
+            } else UpdateState.UpToDate
+        } catch (e: Exception) {
+            UpdateState.Error(e.message ?: "Error al comprobar")
+        }
+    }
+
+    suspend fun download() = withContext(Dispatchers.IO) {
+        try {
+            _state.value = UpdateState.Downloading(0f)
+            apk.parentFile!!.mkdirs()
+            val req = api("releases/assets/$assetId", accept = "application/octet-stream").build()
+            http.newCall(req).execute().use { r ->
+                if (!r.isSuccessful) throw IOException("Descarga fallida (${r.code})")
+                val body = r.body!!
+                val total = body.contentLength()
+                var done = 0L
+                apk.outputStream().use { out ->
+                    val buf = ByteArray(64 * 1024)
+                    val input = body.byteStream()
+                    while (true) {
+                        val n = input.read(buf)
+                        if (n < 0) break
+                        out.write(buf, 0, n); done += n
+                        if (total > 0) _state.value = UpdateState.Downloading(done.toFloat() / total)
+                    }
+                }
+            }
+            _state.value = UpdateState.ReadyToInstall
+        } catch (e: Exception) {
+            _state.value = UpdateState.Error(e.message ?: "Error al descargar")
+        }
+    }
+
+    fun install() {
+        try {
+            val installer = ctx.packageManager.packageInstaller
+            val params = PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL)
+            val id = installer.createSession(params)
+            installer.openSession(id).use { s ->
+                FileInputStream(apk).use { input ->
+                    s.openWrite("voodoo.apk", 0, apk.length()).use { out ->
+                        input.copyTo(out)
+                        s.fsync(out)
+                    }
+                }
+                val pi = PendingIntent.getBroadcast(
+                    ctx, id, Intent(ctx, InstallReceiver::class.java).setPackage(ctx.packageName),
+                    PendingIntent.FLAG_MUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+                )
+                s.commit(pi.intentSender)
+            }
+        } catch (e: Exception) {
+            _state.value = UpdateState.Error(e.message ?: "No se pudo instalar")
+        }
+    }
+
+    private fun newer(tag: String, current: String): Boolean {
+        fun parts(s: String) = s.removePrefix("v").substringBefore('-').split('.').map { it.toIntOrNull() ?: 0 }
+        val a = parts(tag); val b = parts(current)
+        for (i in 0 until maxOf(a.size, b.size)) {
+            val x = a.getOrElse(i) { 0 }; val y = b.getOrElse(i) { 0 }
+            if (x != y) return x > y
+        }
+        return false
+    }
+}

@@ -1,0 +1,32 @@
+name: Release
+on:
+  push:
+    tags: ['v*']
+permissions:
+  contents: write
+jobs:
+  build:
+    # Actívalo con la variable de repo ENABLE_RELEASE_WORKFLOW=true cuando hayas añadido los secrets de firma
+    if: ${{ vars.ENABLE_RELEASE_WORKFLOW == 'true' }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: 17 }
+      - uses: android-actions/setup-android@v3
+      - name: Decodificar keystore
+        run: echo "${{ secrets.VOODOO_KEYSTORE_B64 }}" | base64 -d > $RUNNER_TEMP/voodoo.jks
+      - name: Build
+        env:
+          VOODOO_KEYSTORE: ${{ runner.temp }}/voodoo.jks
+          VOODOO_KEYSTORE_PASSWORD: ${{ secrets.VOODOO_KEYSTORE_PASSWORD }}
+          VOODOO_KEY_ALIAS: ${{ secrets.VOODOO_KEY_ALIAS }}
+          VOODOO_KEY_PASSWORD: ${{ secrets.VOODOO_KEY_PASSWORD }}
+        run: |
+          V=${GITHUB_REF_NAME#v}
+          ./gradlew :androidApp:assembleRelease -PversionName=$V -PversionCode=${{ github.run_number }}
+      - name: Publicar release
+        env: { GH_TOKEN: "${{ secrets.GITHUB_TOKEN }}" }
+        run: |
+          cp androidApp/build/outputs/apk/release/androidApp-release.apk VooDoo-${GITHUB_REF_NAME}.apk
+          gh release create $GITHUB_REF_NAME VooDoo-${GITHUB_REF_NAME}.apk --generate-notes

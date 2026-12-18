@@ -1,0 +1,361 @@
+package app.voodoo.android
+
+import android.Manifest
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
+import android.os.SystemClock
+import android.webkit.CookieManager
+import androidx.core.app.NotificationCompat
+import androidx.core.app.NotificationManagerCompat
+import androidx.core.content.ContextCompat
+import app.voodoo.model.*
+import kotlinx.coroutines.*
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import java.io.File
+import java.io.FileOutputStream
+import java.io.IOException
+import java.io.InputStream
+import java.io.OutputStream
+import java.io.RandomAccessFile
+import java.util.concurrent.ConcurrentHashMap
+import javax.crypto.Cipher
+import javax.crypto.spec.IvParameterSpec
+import javax.crypto.spec.SecretKeySpec
+
+class DownloadEngine(
+    private val ctx: Context,
+    private val http: OkHttpClient,
+    private val settings: SettingsRepository,
+) {
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
+    private val store = File(ctx.filesDir, "downloads.json")
+    private val jobs = ConcurrentHashMap<String, Job>()
+
+    /** …/Android/data/app.voodoo/files/Voodoo — con .nomedia para que la galería no lo indexe. */
+    val dir: File = File(ctx.getExternalFilesDir(null) ?: ctx.filesDir, "Voodoo").apply {
+        mkdirs()
+        runCatching { File(this, ".nomedia").createNewFile() }
+    }
+
+    private val _items = MutableStateFlow(load())
+    val items: StateFlow<List<DownloadItem>> = _items.asStateFlow()
+
+    private var lastPersist = 0L
+
+    init {
+        ensureChannels()
+    }
+
+    // ---------- API ----------
+
+    fun enqueue(c: VideoCandidate, userAgent: String) {
+        if (_items.value.any { it.url == c.url && it.status != DownloadStatus.FAILED }) return
+        val item = DownloadItem(
+            id = c.id + "-" + System.currentTimeMillis().toString(36),
+            title = c.title, url = c.url, pageUrl = c.pageUrl, kind = c.kind, label = c.label,
+            userAgent = userAgent, totalBytes = c.sizeBytes, createdAt = System.currentTimeMillis(),
+        )
+        _items.update { it + item }
+        persist()
+        pump()
+    }
+
+    fun pause(id: String) {
+        mutate(id) { if (it.status == DownloadStatus.COMPLETED) it else it.copy(status = DownloadStatus.PAUSED, speedBps = 0) }
+        jobs[id]?.cancel()
+        persist()
+    }
+
+    fun resume(id: String) {
+        mutate(id) { it.copy(status = DownloadStatus.QUEUED, error = null) }
+        persist()
+        pump()
+    }
+
+    fun retry(id: String) = resume(id)
+
+    fun cancel(id: String) {
+        val item = get(id)
+        jobs[id]?.cancel()
+        _items.update { l -> l.filterNot { it.id == id } }
+        File(dir, "$id.part").delete()
+        if (item?.status == DownloadStatus.COMPLETED) item.filePath?.let { File(it).delete() }
+        persist()
+    }
+
+    fun delete(id: String) = cancel(id)
+
+    // ---------- Planificador ----------
+
+    @Synchronized
+    private fun pump() {
+        val max = settings.flow.value.maxParallel.coerceIn(1, 4)
+        for (q in _items.value.filter { it.status == DownloadStatus.QUEUED }.sortedBy { it.createdAt }) {
+            if (jobs.size >= max) break
+            if (jobs.containsKey(q.id)) continue
+            start(q.id)
+        }
+    }
+
+    private fun start(id: String) {
+        DownloadService.start(ctx)
+        val job = scope.launch(start = CoroutineStart.LAZY) {
+            try {
+                execute(id)
+            } finally {
+                jobs.remove(id)
+                pump()
+            }
+        }
+        jobs[id] = job
+        job.start()
+    }
+
+    private suspend fun execute(id: String) {
+        mutate(id) { it.copy(status = DownloadStatus.DOWNLOADING, error = null) }
+        persist()
+        try {
+            val item = get(id) ?: return
+            if (settings.flow.value.wifiOnly && !onUnmetered()) throw IOException("Esperando Wi-Fi (opción «Solo con Wi-Fi» activa)")
+            val result = when (item.kind) {
+                MediaKind.MP4 -> downloadDirect(item)
+                MediaKind.HLS -> downloadHls(item)
+            }
+            finish(id, result)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            mutate(id) { it.copy(status = DownloadStatus.FAILED, error = e.message ?: e.javaClass.simpleName, speedBps = 0) }
+            persist()
+        }
+    }
+
+    // ---------- MP4 directo (con reanudación por Range) ----------
+
+    private class Result(val file: File, val ext: String)
+
+    private suspend fun downloadDirect(item: DownloadItem, allowRestart: Boolean = true): Result {
+        val part = File(dir, "${item.id}.part")
+        var offset = if (part.exists()) part.length() else 0L
+        val req = request(item.url, item).apply { if (offset > 0) header("Range", "bytes=$offset-") }.build()
+        http.newCall(req).execute().use { resp ->
+            if (resp.code == 416 && allowRestart) {
+                part.delete()
+                return downloadDirect(item, false)
+            }
+            if (!resp.isSuccessful) throw IOException("HTTP ${resp.code}")
+            val body = resp.body ?: throw IOException("Respuesta vacía")
+            val type = resp.header("Content-Type")?.lowercase().orEmpty()
+            if (type.startsWith("text/")) throw IOException("El servidor devolvió una página, no un vídeo")
+            val append = resp.code == 206 && offset > 0
+            if (!append) offset = 0
+            val len = body.contentLength()
+            mutate(item.id) { it.copy(totalBytes = if (len > 0) offset + len else -1) }
+            FileOutputStream(part, append).use { out -> copy(body.byteStream(), out, item.id, offset) }
+        }
+        val ext = item.url.substringBefore('?').substringAfterLast('.', "").lowercase().takeIf { it in setOf("mp4", "webm", "mov", "m4v", "mkv") } ?: "mp4"
+        return Result(part, ext)
+    }
+
+    private suspend fun copy(input: InputStream, out: OutputStream, id: String, base: Long) {
+        val buf = ByteArray(64 * 1024)
+        var done = base
+        var lastT = SystemClock.elapsedRealtime()
+        var lastB = done
+        while (true) {
+            currentCoroutineContext().ensureActive()
+            val n = input.read(buf)
+            if (n < 0) break
+            out.write(buf, 0, n)
+            done += n
+            val now = SystemClock.elapsedRealtime()
+            if (now - lastT >= 500) {
+                val speed = (done - lastB) * 1000 / (now - lastT)
+                mutate(id) { it.copy(bytesDownloaded = done, speedBps = speed) }
+                lastT = now; lastB = done
+            }
+        }
+        mutate(id) { it.copy(bytesDownloaded = done, speedBps = 0) }
+    }
+
+    // ---------- HLS (segmentos concatenados, AES-128 soportado) ----------
+
+    private suspend fun downloadHls(item: DownloadItem): Result {
+        val text = http.newCall(request(item.url, item).build()).execute().use {
+            if (!it.isSuccessful) throw IOException("HTTP ${it.code}")
+            it.body!!.string()
+        }
+        val playlist = HlsParser.parse(item.url, text)
+        val media = (playlist as? HlsPlaylist.Media)?.media ?: throw IOException("Lista maestra: elige una calidad")
+        if (media.drm) throw IOException("Vídeo protegido con DRM: no se puede descargar")
+        val segs = media.segments
+        if (segs.isEmpty()) throw IOException("Lista de reproducción vacía")
+
+        val part = File(dir, "${item.id}.part")
+        var done = item.segmentsDone
+        if (!part.exists()) done = 0
+        val keys = HashMap<String, ByteArray>()
+        mutate(item.id) { it.copy(segmentsTotal = segs.size) }
+
+        RandomAccessFile(part, "rw").use { raf ->
+            if (done == 0) {
+                raf.setLength(0)
+                media.initUrl?.let { raf.write(fetch(it, item)) }
+            } else {
+                raf.setLength(item.bytesDownloaded.coerceAtLeast(0))
+            }
+            raf.seek(raf.length())
+            var lastT = SystemClock.elapsedRealtime()
+            var lastB = raf.length()
+            while (done < segs.size) {
+                currentCoroutineContext().ensureActive()
+                val chunk = segs.subList(done, minOf(done + PARALLEL_SEGMENTS, segs.size))
+                val data = coroutineScope { chunk.map { s -> async { fetchSegment(s, item, keys) } }.awaitAll() }
+                data.forEach { raf.write(it) }
+                done += chunk.size
+                val bytes = raf.length()
+                val now = SystemClock.elapsedRealtime()
+                val speed = if (now > lastT) (bytes - lastB) * 1000 / (now - lastT) else 0
+                lastT = now; lastB = bytes
+                mutate(item.id) {
+                    it.copy(segmentsDone = done, bytesDownloaded = bytes, speedBps = speed, totalBytes = bytes * segs.size / done)
+                }
+                if (now - lastPersist > 5000) persist()
+            }
+        }
+        return Result(part, if (media.fmp4) "mp4" else "ts")
+    }
+
+    private suspend fun fetchSegment(s: HlsSegment, item: DownloadItem, keys: MutableMap<String, ByteArray>): ByteArray {
+        val raw = fetch(s.url, item)
+        val k = s.key ?: return raw
+        val keyBytes = synchronized(keys) { keys[k.uri] } ?: fetch(k.uri, item).also { synchronized(keys) { keys[k.uri] = it } }
+        val iv = k.iv ?: ByteArray(16).also { b ->
+            var v = s.seq
+            for (i in 15 downTo 8) { b[i] = (v and 0xff).toByte(); v = v shr 8 }
+        }
+        val c = Cipher.getInstance("AES/CBC/PKCS5Padding")
+        c.init(Cipher.DECRYPT_MODE, SecretKeySpec(keyBytes, "AES"), IvParameterSpec(iv))
+        return c.doFinal(raw)
+    }
+
+    private suspend fun fetch(url: String, item: DownloadItem, attempts: Int = 3): ByteArray {
+        var last: Exception? = null
+        repeat(attempts) { n ->
+            currentCoroutineContext().ensureActive()
+            try {
+                http.newCall(request(url, item).build()).execute().use { r ->
+                    if (!r.isSuccessful) throw IOException("HTTP ${r.code}")
+                    return r.body!!.bytes()
+                }
+            } catch (e: IOException) {
+                last = e
+                delay(500L * (n + 1))
+            }
+        }
+        throw last ?: IOException("Error de red")
+    }
+
+    // ---------- util ----------
+
+    private fun request(url: String, item: DownloadItem): Request.Builder {
+        val b = Request.Builder().url(url)
+        if (item.userAgent.isNotBlank()) b.header("User-Agent", item.userAgent)
+        if (item.pageUrl.isNotBlank()) b.header("Referer", item.pageUrl)
+        CookieManager.getInstance().getCookie(url)?.let { b.header("Cookie", it) }
+        return b
+    }
+
+    private fun finish(id: String, r: Result) {
+        val item = get(id) ?: return
+        val base = sanitize("${item.title} [${item.label}]")
+        var target = File(dir, "$base.${r.ext}")
+        var n = 2
+        while (target.exists()) target = File(dir, "$base ($n).${r.ext}").also { n++ }
+        if (!r.file.renameTo(target)) {
+            r.file.copyTo(target, overwrite = true); r.file.delete()
+        }
+        mutate(id) {
+            it.copy(
+                status = DownloadStatus.COMPLETED, filePath = target.absolutePath, bytesDownloaded = target.length(),
+                totalBytes = target.length(), speedBps = 0, error = null,
+            )
+        }
+        persist()
+        notifyDone(item.title)
+    }
+
+    private fun sanitize(s: String): String =
+        s.replace(Regex("[\\\\/:*?\"<>|\\p{Cntrl}]"), "_").trim().take(90).ifBlank { "video" }
+
+    private fun get(id: String) = _items.value.firstOrNull { it.id == id }
+
+    private fun mutate(id: String, f: (DownloadItem) -> DownloadItem) {
+        _items.update { l -> l.map { if (it.id == id) f(it) else it } }
+    }
+
+    @Synchronized
+    private fun persist() {
+        lastPersist = SystemClock.elapsedRealtime()
+        runCatching { store.writeText(json.encodeToString(_items.value)) }
+    }
+
+    private fun load(): List<DownloadItem> = runCatching {
+        json.decodeFromString<List<DownloadItem>>(store.readText())
+    }.getOrDefault(emptyList()).mapNotNull {
+        when {
+            it.status == DownloadStatus.COMPLETED && it.filePath?.let { p -> File(p).exists() } != true -> null
+            it.status == DownloadStatus.DOWNLOADING || it.status == DownloadStatus.QUEUED -> it.copy(status = DownloadStatus.PAUSED, speedBps = 0)
+            else -> it
+        }
+    }
+
+    private fun onUnmetered(): Boolean {
+        val cm = ctx.getSystemService(ConnectivityManager::class.java)
+        val caps = cm.getNetworkCapabilities(cm.activeNetwork) ?: return false
+        return caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED)
+    }
+
+    private fun ensureChannels() {
+        val nm = ctx.getSystemService(NotificationManager::class.java)
+        nm.createNotificationChannel(NotificationChannel(CH_PROGRESS, "Descargas en curso", NotificationManager.IMPORTANCE_LOW))
+        nm.createNotificationChannel(NotificationChannel(CH_DONE, "Descargas completadas", NotificationManager.IMPORTANCE_DEFAULT))
+    }
+
+    private fun notifyDone(title: String) {
+        if (ContextCompat.checkSelfPermission(ctx, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) return
+        val open = PendingIntent.getActivity(
+            ctx, 0, Intent(ctx, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+        )
+        val n = NotificationCompat.Builder(ctx, CH_DONE)
+            .setSmallIcon(R.drawable.ic_stat_voodoo)
+            .setContentTitle("Descarga completada")
+            .setContentText(title)
+            .setContentIntent(open)
+            .setAutoCancel(true)
+            .setVisibility(NotificationCompat.VISIBILITY_SECRET)
+            .build()
+        NotificationManagerCompat.from(ctx).notify(title.hashCode(), n)
+    }
+
+    companion object {
+        const val CH_PROGRESS = "progress"
+        const val CH_DONE = "done"
+        private const val PARALLEL_SEGMENTS = 6
+    }
+}

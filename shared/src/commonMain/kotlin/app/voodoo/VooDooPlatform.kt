@@ -1,0 +1,37 @@
+package app.voodoo
+
+import androidx.compose.ui.graphics.ImageBitmap
+import app.voodoo.model.*
+import kotlinx.coroutines.flow.StateFlow
+
+/** Todo lo que la UI común necesita de la plataforma (implementado en androidApp). */
+interface VooDooPlatform {
+    val downloads: StateFlow<List<DownloadItem>>
+    val detected: StateFlow<List<VideoCandidate>>
+    val settings: StateFlow<AppSettings>
+    val updateState: StateFlow<UpdateState>
+    val blocklistSize: StateFlow<Int>
+
+    val appVersion: String
+    val storagePath: String
+    val hasUpdateToken: Boolean
+
+    fun updateSettings(transform: (AppSettings) -> AppSettings)
+
+    fun download(candidate: VideoCandidate)
+    fun pause(id: String)
+    fun resume(id: String)
+    fun cancel(id: String)
+    fun retry(id: String)
+    fun delete(id: String)
+    fun play(item: DownloadItem)
+    suspend fun thumbnail(item: DownloadItem): ImageBitmap?
+
+    fun setUpdateToken(token: String)
+    fun checkForUpdates()
+    fun downloadUpdate()
+    fun installUpdate()
+
+    fun refreshBlocklist()
+    fun clearBrowsingData()
+}
