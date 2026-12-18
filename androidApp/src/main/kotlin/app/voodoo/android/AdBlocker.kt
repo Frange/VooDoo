@@ -40,6 +40,9 @@ class AdBlocker(private val context: Context, private val http: OkHttpClient) {
 
     fun isBlocked(host: String?): Boolean {
         var h = host?.lowercase() ?: return false
+        // Gestor de etiquetas: muchas webs dependen de él para su propio código. Lo que cargue (analítica,
+        // anuncios) se sigue bloqueando por dominio.
+        if (h == "googletagmanager.com" || h.endsWith(".googletagmanager.com")) return false
         val set = domains
         while (true) {
             if (h in set) return true

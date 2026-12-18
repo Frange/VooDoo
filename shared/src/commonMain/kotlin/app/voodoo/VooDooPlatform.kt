@@ -7,10 +7,10 @@ import kotlinx.coroutines.flow.StateFlow
 /** Todo lo que la UI común necesita de la plataforma (implementado en androidApp). */
 interface VooDooPlatform {
     val downloads: StateFlow<List<DownloadItem>>
-    val detected: StateFlow<List<VideoCandidate>>
     val settings: StateFlow<AppSettings>
     val updateState: StateFlow<UpdateState>
     val blocklistSize: StateFlow<Int>
+    val historySize: StateFlow<Int>
 
     val appVersion: String
     val storagePath: String
@@ -33,5 +33,15 @@ interface VooDooPlatform {
     fun installUpdate()
 
     fun refreshBlocklist()
+    // ---- importar vídeos de la galería (mover a la carpeta oculta de VooDoo) ----
+    val importState: StateFlow<ImportState>
+    fun hasGalleryAccess(): Boolean
+    fun requestGalleryAccess(onResult: (Boolean) -> Unit)
+    suspend fun galleryVideos(): List<GalleryVideo>
+    suspend fun galleryThumbnail(video: GalleryVideo): ImageBitmap?
+    fun importFromGallery(videos: List<GalleryVideo>)
+    fun resetImport()
+
     fun clearBrowsingData()
+    fun clearHistory()
 }

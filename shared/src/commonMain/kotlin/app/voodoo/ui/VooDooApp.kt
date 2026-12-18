@@ -3,7 +3,7 @@ package app.voodoo.ui
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.PlayCircle
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Settings
@@ -19,7 +19,7 @@ import app.voodoo.model.UpdateState
 enum class Tab(val label: String, val icon: ImageVector) {
     HOME("Home", Icons.Default.Home),
     DOWNLOADING("Descargando", Icons.Default.Download),
-    FINISHED("Finalizado", Icons.Default.CheckCircle),
+    FINISHED("Reproductor", Icons.Default.PlayCircle),
     SETTINGS("Ajustes", Icons.Default.Settings),
 }
 

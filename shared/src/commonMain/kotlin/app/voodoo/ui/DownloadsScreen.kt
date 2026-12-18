@@ -24,8 +24,8 @@ fun DownloadsScreen(platform: VooDooPlatform) {
         ScreenTitle("Descargando", if (active.isEmpty()) null else "${active.size}")
         if (active.isNotEmpty()) {
             Row(Modifier.padding(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                if (active.any { it.status == DownloadStatus.DOWNLOADING || it.status == DownloadStatus.QUEUED })
-                    OutlinedButton(onClick = { active.filter { it.status == DownloadStatus.DOWNLOADING || it.status == DownloadStatus.QUEUED }.forEach { platform.pause(it.id) } }) { Text("Pausar todo") }
+                if (active.any { it.status == DownloadStatus.DOWNLOADING || it.status == DownloadStatus.QUEUED || it.status == DownloadStatus.PROCESSING })
+                    OutlinedButton(onClick = { active.filter { it.status == DownloadStatus.DOWNLOADING || it.status == DownloadStatus.QUEUED || it.status == DownloadStatus.PROCESSING }.forEach { platform.pause(it.id) } }) { Text("Pausar todo") }
                 if (active.any { it.status == DownloadStatus.PAUSED || it.status == DownloadStatus.FAILED })
                     OutlinedButton(onClick = { active.filter { it.status == DownloadStatus.PAUSED || it.status == DownloadStatus.FAILED }.forEach { platform.resume(it.id) } }) { Text("Reanudar todo") }
             }
@@ -68,7 +68,7 @@ private fun DownloadCard(item: DownloadItem, platform: VooDooPlatform) {
             )
             Spacer(Modifier.height(10.dp))
             val p = item.progress
-            if (item.status == DownloadStatus.DOWNLOADING || item.status == DownloadStatus.PAUSED) {
+            if (item.status == DownloadStatus.DOWNLOADING || item.status == DownloadStatus.PAUSED || item.status == DownloadStatus.PROCESSING) {
                 if (p >= 0f) LinearProgressIndicator(progress = { p }, modifier = Modifier.fillMaxWidth())
                 else LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
                 Spacer(Modifier.height(6.dp))
@@ -82,7 +82,7 @@ private fun DownloadCard(item: DownloadItem, platform: VooDooPlatform) {
                     maxLines = 2,
                 )
                 when (item.status) {
-                    DownloadStatus.DOWNLOADING, DownloadStatus.QUEUED ->
+                    DownloadStatus.DOWNLOADING, DownloadStatus.QUEUED, DownloadStatus.PROCESSING ->
                         IconButton(onClick = { platform.pause(item.id) }) { Icon(Icons.Default.Pause, "Pausar") }
                     DownloadStatus.PAUSED ->
                         IconButton(onClick = { platform.resume(item.id) }) { Icon(Icons.Default.PlayArrow, "Reanudar") }
@@ -98,6 +98,7 @@ private fun DownloadCard(item: DownloadItem, platform: VooDooPlatform) {
 
 private fun statusText(i: DownloadItem): String = when (i.status) {
     DownloadStatus.QUEUED -> "En cola"
+    DownloadStatus.PROCESSING -> "Guardando en un solo archivo… ${if (i.progress >= 0) "${(i.progress * 100).toInt()}%" else ""}"
     DownloadStatus.PAUSED -> "Pausado · ${formatBytes(i.bytesDownloaded)}"
     DownloadStatus.FAILED -> i.error ?: "Error"
     else -> {

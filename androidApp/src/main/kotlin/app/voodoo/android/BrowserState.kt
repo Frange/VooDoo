@@ -23,12 +23,11 @@ import app.voodoo.model.AppSettings
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.launch
 import java.io.ByteArrayInputStream
 
 object BrowserHolder {
-    var current: BrowserState? = null
+    var current: BrowserManager? = null
 }
 
 class BrowserEvent(val text: String, val actionLabel: String? = null, val action: (() -> Unit)? = null)
@@ -38,11 +37,12 @@ class BrowserEvent(val text: String, val actionLabel: String? = null, val action
  * y detección de vídeo. Vive a nivel de Activity para que cambiar de pestaña no recargue la página.
  */
 @SuppressLint("SetJavaScriptEnabled")
-class BrowserState(private val activity: Activity) {
+class BrowserState(private val activity: Activity, private val manager: BrowserManager) {
+    val id = java.util.UUID.randomUUID().toString()
     private val main = Handler(Looper.getMainLooper())
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
     private val blocker get() = Graph.blocker
-    private val sniffer get() = Graph.sniffer
+    val sniffer = VideoSniffer(Graph.http)
     private val cfg: AppSettings get() = Graph.settings.flow.value
 
     var url by mutableStateOf("")
@@ -54,10 +54,54 @@ class BrowserState(private val activity: Activity) {
     var hasPage by mutableStateOf(false)
     var blockedCount by mutableIntStateOf(0)
     var picking by mutableStateOf(false)
-    var pendingSelector by mutableStateOf<String?>(null)
-    var pendingDesc by mutableStateOf("")
+    var pickCount by mutableIntStateOf(0)
+    var previewing by mutableStateOf(false)
 
-    val events = MutableSharedFlow<BrowserEvent>(extraBufferCapacity = 8)
+    var linkMenu by mutableStateOf<String?>(null)
+
+    /** Registro de la página actual (errores JS, fallos de red, bloqueos) para diagnosticar webs que no funcionan. */
+    val diagnostics = mutableStateListOf<String>()
+    private fun diag(line: String) {
+        main.post {
+            if (diagnostics.size >= 200) diagnostics.removeAt(0)
+            diagnostics.add(line)
+        }
+    }
+    var opener: BrowserState? = null
+
+    // ---- ventanas emergentes: permiso de una sola vez ----
+    @Volatile private var allowUntil = 0L
+    var popupArmed by mutableStateOf(false)
+        private set
+
+    private fun popupAllowedNow() = System.currentTimeMillis() < allowUntil
+
+    /** Ventana pedida por la propia web tras un clic real (mismo sitio / login conocido). */
+    @Volatile private var scriptPopupUntil = 0L
+
+    private fun siteAllowsPopups(): Boolean {
+        val h = siteKey(Uri.parse(url).host) ?: return false
+        return cfg.popupAllowedSites.any { h == it || h.endsWith(".$it") }
+    }
+
+    fun toggleSitePopups() {
+        val h = siteKey(Uri.parse(url).host) ?: return
+        val on = !siteAllowsPopups()
+        Graph.settings.update { it.copy(popupAllowedSites = if (on) (it.popupAllowedSites + h).distinct() else it.popupAllowedSites - h) }
+        emit(BrowserEvent(if (on) "Ventanas permitidas siempre en $h" else "Ventanas bloqueadas de nuevo en $h"))
+    }
+
+    fun allowPopupOnce() {
+        allowUntil = System.currentTimeMillis() + 60_000
+        popupArmed = true
+        emit(BrowserEvent("Permitido una vez: vuelve a pulsar el botón de la web (60 s)"))
+        main.postDelayed({ if (System.currentTimeMillis() >= allowUntil) disarmPopup() }, 61_000)
+    }
+
+    private fun disarmPopup() {
+        allowUntil = 0
+        popupArmed = false
+    }
 
     val webView = WebView(activity)
     private var scriptHandler: ScriptHandler? = null
@@ -67,11 +111,10 @@ class BrowserState(private val activity: Activity) {
     private val defaultUa: String
 
     init {
-        BrowserHolder.current = this
         val s = webView.settings
         s.javaScriptEnabled = true
         s.domStorageEnabled = true
-        s.javaScriptCanOpenWindowsAutomatically = false
+        s.javaScriptCanOpenWindowsAutomatically = true // onCreateWindow decide qué ventanas se aceptan
         s.setSupportMultipleWindows(true)
         s.mediaPlaybackRequiresUserGesture = true
         s.allowFileAccess = false
@@ -84,7 +127,13 @@ class BrowserState(private val activity: Activity) {
         s.safeBrowsingEnabled = true
         // Sin "; wv" ni "Version/4.0": las webs sirven la versión de Chrome normal.
         defaultUa = s.userAgentString.replace("; wv", "").replace(Regex("Version/\\d+\\.\\d+ "), "")
-        webView.setBackgroundColor(Color.parseColor("#0E0B14"))
+        // Como cualquier navegador: lienzo blanco y modo claro. Un fondo oscuro volvía invisibles los paneles
+        // que no definen su propio fondo, y el tema oscuro de la app hacía que las webs activasen su modo oscuro.
+        webView.setBackgroundColor(Color.WHITE)
+        @Suppress("DEPRECATION")
+        if (WebViewFeature.isFeatureSupported(WebViewFeature.FORCE_DARK)) {
+            androidx.webkit.WebSettingsCompat.setForceDark(s, androidx.webkit.WebSettingsCompat.FORCE_DARK_OFF)
+        }
         CookieManager.getInstance().setAcceptCookie(true)
 
         webView.addJavascriptInterface(Bridge(), "VooDooBridge")
@@ -94,14 +143,41 @@ class BrowserState(private val activity: Activity) {
             if (mime?.startsWith("video/") == true) sniffer.offer(u, "download", null)
             else emit(BrowserEvent("Descarga automática bloqueada"))
         }
+        // Pulsación larga en un enlace: tú eliges si abrirlo en otra pestaña.
+        val hrefHandler = Handler(Looper.getMainLooper()) { m ->
+            m.data?.getString("url")?.takeIf { it.startsWith("http") }?.let { linkMenu = it }
+            true
+        }
+        webView.setOnLongClickListener {
+            val t = webView.hitTestResult.type
+            if (t == WebView.HitTestResult.SRC_ANCHOR_TYPE || t == WebView.HitTestResult.SRC_IMAGE_ANCHOR_TYPE) {
+                webView.requestFocusNodeHref(hrefHandler.obtainMessage())
+                true
+            } else false
+        }
         docStart = WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)
 
+        applySettings(cfg)
         scope.launch {
             Graph.settings.flow.collect { applySettings(it) }
         }
     }
 
-    private fun script(s: AppSettings = cfg) = Js.build(s.blockPopups, s.blockAds, s.hiddenElements)
+    private fun script(s: AppSettings = cfg) = Js.build(s.blockPopups, s.blockAds, s.hiddenElements, s.unprotectedSites)
+
+    /** ¿La página actual tiene la protección pausada? (el bloqueo lo decide la página, no cada recurso). */
+    private fun unprotected(): Boolean {
+        val h = siteKey(Uri.parse(url).host) ?: return false
+        return cfg.unprotectedSites.any { h == it || h.endsWith(".$it") }
+    }
+
+    fun toggleSiteProtection() {
+        val h = siteKey(Uri.parse(url).host) ?: return
+        val pause = !unprotected()
+        Graph.settings.update { it.copy(unprotectedSites = if (pause) (it.unprotectedSites + h).distinct() else it.unprotectedSites - h) }
+        webView.reload()
+        emit(BrowserEvent(if (pause) "Protección pausada en $h" else "Protección reactivada en $h"))
+    }
 
     private fun siteKey(host: String?) = host?.lowercase()?.removePrefix("www.")
 
@@ -121,32 +197,54 @@ class BrowserState(private val activity: Activity) {
         Graph.settings.update { it.copy(blockedDomains = it.blockedDomains - host) }
     }
 
-    // ---- selector de elementos ----
+    /** Vuelca a "Diagnóstico" cómo están las capas de la página (para webs que se quedan bloqueadas). */
+    fun analyzeLayers() {
+        webView.evaluateJavascript(Js.ANALYZE) { raw ->
+            val arr = runCatching { org.json.JSONArray(org.json.JSONTokener(raw).nextValue() as String) }.getOrNull()
+            if (arr == null) diag("ANALISIS  sin resultado") else (0 until arr.length()).forEach { diag(arr.getString(it)) }
+        }
+    }
+
+    // ---- selector de elementos (múltiple, con vista previa) ----
     fun startPicking() {
-        pendingSelector = null
+        pickCount = 0
+        previewing = false
         picking = true
         webView.evaluateJavascript(Js.PICKER, null)
-        emit(BrowserEvent("Toca el bloque que quieres ocultar"))
+        emit(BrowserEvent("Toca los bloques que quieras ocultar"))
+    }
+
+    fun togglePreview() {
+        previewing = !previewing
+        webView.evaluateJavascript("window.__vooPickPreview && window.__vooPickPreview($previewing)", null)
     }
 
     fun cancelPicking() {
-        webView.evaluateJavascript("window.__vooPickStop && window.__vooPickStop()", null)
-        picking = false
-        pendingSelector = null
+        webView.evaluateJavascript("window.__vooPickStop && window.__vooPickStop(false)", null)
+        picking = false; previewing = false; pickCount = 0
     }
 
     fun confirmPick() {
-        val selector = pendingSelector ?: return
         val host = siteKey(Uri.parse(url).host) ?: return
-        Graph.settings.update { it.copy(hiddenElements = it.hiddenElements + (host to ((it.hiddenElements[host] ?: emptyList()) + selector).distinct())) }
-        webView.evaluateJavascript("window.__vooPickStop && window.__vooPickStop()", null)
+        // Se deja aplicado el efecto en la página actual y se guardan los selectores para el futuro.
         webView.evaluateJavascript(
-            "(function(){var s=document.createElement('style');s.textContent=" + org.json.JSONObject.quote("$selector{display:none !important}") + ";document.head.appendChild(s)})()", null
-        )
-        picking = false
-        pendingSelector = null
-        emit(BrowserEvent("Elemento oculto para siempre en $host"))
+            "window.__vooPickPreview && window.__vooPickPreview(true); window.__vooPickCommit ? window.__vooPickCommit() : '[]'"
+        ) { raw ->
+            val arr = runCatching { org.json.JSONArray(org.json.JSONTokener(raw).nextValue() as String) }.getOrNull()
+            val list = arr?.let { a -> (0 until a.length()).map { a.getString(it) } }.orEmpty()
+            if (list.isNotEmpty()) {
+                Graph.settings.update { it.copy(hiddenElements = it.hiddenElements + (host to ((it.hiddenElements[host] ?: emptyList()) + list).distinct())) }
+            }
+            webView.evaluateJavascript("window.__vooPickStop && window.__vooPickStop(true)", null)
+            picking = false; previewing = false; pickCount = 0
+            emit(BrowserEvent(if (list.size == 1) "Elemento oculto en $host" else "${list.size} elementos ocultos en $host"))
+        }
     }
+
+    private var lastPopups = false
+    private var lastAds = false
+    private var lastHidden: Map<String, List<String>> = emptyMap()
+    private var lastUnprot: List<String> = emptyList()
 
     private fun applySettings(s: AppSettings) {
         val ua = if (s.desktopMode)
@@ -154,10 +252,12 @@ class BrowserState(private val activity: Activity) {
         else defaultUa
         if (webView.settings.userAgentString != ua) {
             webView.settings.userAgentString = ua
-            if (hasPage) webView.reload()
+            if (hasPage && webView.url != null) webView.reload()
         }
         sniffer.userAgent = ua
         CookieManager.getInstance().setAcceptThirdPartyCookies(webView, s.allowThirdPartyCookies)
+        if (s.blockPopups == lastPopups && s.blockAds == lastAds && s.hiddenElements == lastHidden && s.unprotectedSites == lastUnprot && scriptHandler != null) return
+        lastPopups = s.blockPopups; lastAds = s.blockAds; lastHidden = s.hiddenElements; lastUnprot = s.unprotectedSites
         scriptHandler?.remove()
         if (docStart) {
             scriptHandler = WebViewCompat.addDocumentStartJavaScript(webView, script(s), setOf("*"))
@@ -193,6 +293,8 @@ class BrowserState(private val activity: Activity) {
     fun back(): Boolean {
         if (customView != null) { exitFullscreen(); return true }
         if (webView.canGoBack()) { webView.goBack(); return true }
+        // Una ventana emergente sin historial se cierra y devuelve a la página que la abrió.
+        if (opener != null) { manager.closeTab(this); return true }
         if (hasPage) { goHome(); return true }
         return false
     }
@@ -214,7 +316,7 @@ class BrowserState(private val activity: Activity) {
         canGoForward = webView.canGoForward()
     }
 
-    private fun emit(e: BrowserEvent) { events.tryEmit(e) }
+    private fun emit(e: BrowserEvent) { manager.events.tryEmit(e) }
 
     private fun countBlocked() { main.post { blockedCount++ } }
 
@@ -235,15 +337,20 @@ class BrowserState(private val activity: Activity) {
         }
 
         @JavascriptInterface
-        fun pick(selector: String, desc: String) {
-            if (selector.isBlank() || selector.length > 500) return
-            main.post { if (picking) { pendingSelector = selector; pendingDesc = desc.take(80) } }
+        fun picked(count: Int) {
+            main.post { if (picking) pickCount = count }
         }
+
+        @JavascriptInterface
+        fun popupAllowed(): Boolean = popupAllowedNow() || siteAllowsPopups()
+
+        @JavascriptInterface
+        fun expect() { scriptPopupUntil = System.currentTimeMillis() + 2000 }
 
         @JavascriptInterface
         fun popup(url: String) {
             countBlocked()
-            emit(BrowserEvent("Ventana emergente bloqueada"))
+            emit(BrowserEvent("Ventana emergente bloqueada", "Permitir 1 vez") { allowPopupOnce() })
         }
     }
 
@@ -264,11 +371,17 @@ class BrowserState(private val activity: Activity) {
                 }
                 return empty
             }
-            if (cfg.blockAds && blocker.isBlocked(u.host)) {
+            sniffer.maybeOfferByUrl(u.toString())
+            if (cfg.blockAds && !unprotected() && blocker.isBlocked(u.host)) {
                 countBlocked()
+                diag("BLOQUEADO  ${u.host}${u.path.orEmpty().take(60)}")
+                // Scripts: respuesta vacía válida (se dispara onload, no onerror) para no romper el código de la web.
+                val p = u.path?.lowercase().orEmpty()
+                if (p.endsWith(".js") || request.requestHeaders["Accept"]?.contains("script") == true) {
+                    return WebResourceResponse("application/javascript", "utf-8", 200, "OK", mapOf("Access-Control-Allow-Origin" to "*"), ByteArrayInputStream(ByteArray(0)))
+                }
                 return empty
             }
-            sniffer.maybeOfferByUrl(u.toString())
             return null
         }
 
@@ -276,12 +389,13 @@ class BrowserState(private val activity: Activity) {
             val u = request.url
             val scheme = u.scheme?.lowercase()
             if (scheme != "http" && scheme != "https") {
-                if (scheme == "about" || scheme == "blob" || scheme == "data") return false
+                if (scheme == "about" || scheme == "blob" || scheme == "data" || scheme == "javascript") return false
                 // intent://, market://, tel:, mailto:, esquemas de apps… nunca se abren.
                 countBlocked()
                 emit(BrowserEvent("Bloqueado: intento de abrir otra app"))
                 return true
             }
+            if (unprotected()) return false
             if (cfg.blockAds && blocker.isBlocked(u.host)) { countBlocked(); return true }
             if (cfg.blockRedirects && request.isForMainFrame && !request.hasGesture() && !request.isRedirect &&
                 hasPage && !sameSite(u.host, Uri.parse(url).host)
@@ -299,7 +413,8 @@ class BrowserState(private val activity: Activity) {
             loading = true
             blockedCount = 0
             sniffer.reset(pageUrl)
-            if (picking) { picking = false; pendingSelector = null }
+            diagnostics.clear()
+            if (picking) { picking = false; previewing = false; pickCount = 0 }
             updateNav()
             if (!docStart) view.evaluateJavascript(script(), null)
         }
@@ -307,6 +422,9 @@ class BrowserState(private val activity: Activity) {
         override fun onPageFinished(view: WebView, pageUrl: String) {
             loading = false
             url = pageUrl
+            if (cfg.saveHistory && pageUrl.startsWith("http") && !isUserBlocked(Uri.parse(pageUrl).host)) {
+                Graph.history.record(pageUrl, view.title.orEmpty())
+            }
             updateNav()
             if (!docStart) view.evaluateJavascript(script(), null)
         }
@@ -314,6 +432,14 @@ class BrowserState(private val activity: Activity) {
         override fun doUpdateVisitedHistory(view: WebView, pageUrl: String, isReload: Boolean) {
             if (pageUrl.startsWith("http")) url = pageUrl
             updateNav()
+        }
+
+        override fun onReceivedError(view: WebView, request: WebResourceRequest, error: WebResourceError) {
+            diag("RED  ${error.description}  ${request.url}")
+        }
+
+        override fun onReceivedHttpError(view: WebView, request: WebResourceRequest, response: WebResourceResponse) {
+            if (response.statusCode >= 400) diag("HTTP ${response.statusCode}  ${request.url}")
         }
 
         override fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail): Boolean {
@@ -326,12 +452,30 @@ class BrowserState(private val activity: Activity) {
     private inner class Chrome : WebChromeClient() {
         override fun onProgressChanged(view: WebView, newProgress: Int) { progress = newProgress / 100f }
 
+        override fun onConsoleMessage(m: ConsoleMessage): Boolean {
+            if (m.messageLevel() == ConsoleMessage.MessageLevel.ERROR || m.messageLevel() == ConsoleMessage.MessageLevel.WARNING) {
+                diag("JS ${m.messageLevel().name.take(4)}  ${m.message()}  (${m.sourceId().substringAfterLast('/')}:${m.lineNumber()})")
+            }
+            return false
+        }
+
         override fun onReceivedTitle(view: WebView, t: String) {
             title = t
             sniffer.onTitle(t)
         }
 
         override fun onCreateWindow(view: WebView, isDialog: Boolean, isUserGesture: Boolean, resultMsg: Message): Boolean {
+            // Permitida (una vez) o bloqueo desactivado: ventana real en una pestaña enlazada con la página.
+            if (!cfg.blockPopups || unprotected() || popupAllowedNow() || siteAllowsPopups() || System.currentTimeMillis() < scriptPopupUntil) {
+                scriptPopupUntil = 0
+                val tab = manager.openPopupTab(this@BrowserState)
+                if (tab != null) {
+                    disarmPopup()
+                    (resultMsg.obj as WebView.WebViewTransport).webView = tab.webView
+                    resultMsg.sendToTarget()
+                    return true
+                }
+            }
             // Se carga en un WebView desechable (sin JS) solo para saber a dónde quería ir.
             val temp = WebView(activity)
             var handled = false
@@ -343,7 +487,7 @@ class BrowserState(private val activity: Activity) {
                     main.post { webView.loadUrl(target) }
                 } else {
                     countBlocked()
-                    emit(BrowserEvent("Ventana emergente bloqueada (${host ?: "?"})", "Abrir") { webView.loadUrl(target) })
+                    emit(BrowserEvent("Ventana emergente bloqueada (${host ?: "?"})", "Permitir 1 vez") { allowPopupOnce() })
                 }
                 main.post { temp.stopLoading(); temp.destroy() }
             }
@@ -356,18 +500,30 @@ class BrowserState(private val activity: Activity) {
             return true
         }
 
+        override fun onCloseWindow(window: WebView) { main.post { manager.closeByWebView(window) } }
+
+        // Los diálogos alert/confirm/prompt normales se dejan pasar; solo se corta el spam (más de 3 en 5 s).
+        private val dialogTimes = ArrayDeque<Long>()
+
+        private fun dialogSpam(): Boolean {
+            val now = System.currentTimeMillis()
+            while (dialogTimes.isNotEmpty() && now - dialogTimes.first() > 5000) dialogTimes.removeFirst()
+            dialogTimes.addLast(now)
+            return cfg.blockPopups && dialogTimes.size > 3
+        }
+
         override fun onJsAlert(view: WebView, u: String?, message: String?, result: JsResult): Boolean {
-            if (!cfg.blockPopups) return false
+            if (!dialogSpam()) return false
             result.cancel(); countBlocked(); return true
         }
 
         override fun onJsConfirm(view: WebView, u: String?, message: String?, result: JsResult): Boolean {
-            if (!cfg.blockPopups) return false
+            if (!dialogSpam()) return false
             result.cancel(); countBlocked(); return true
         }
 
         override fun onJsPrompt(view: WebView, u: String?, message: String?, d: String?, result: JsPromptResult): Boolean {
-            if (!cfg.blockPopups) return false
+            if (!dialogSpam()) return false
             result.cancel(); countBlocked(); return true
         }
 

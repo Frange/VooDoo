@@ -6,11 +6,16 @@ data class HlsVariant(val url: String, val bandwidth: Long, val width: Int, val 
 
 class HlsKey(val uri: String, val iv: ByteArray?)
 
-class HlsSegment(val url: String, val seq: Long, val duration: Double, val key: HlsKey?)
+/** range = [offset, longitud] si el segmento es un trozo de un fichero mayor (#EXT-X-BYTERANGE). */
+class HlsSegment(
+    val url: String, val seq: Long, val duration: Double, val key: HlsKey?,
+    val discontinuity: Boolean = false, val range: LongArray? = null,
+)
 
 class HlsMedia(
     val segments: List<HlsSegment>,
     val initUrl: String?,
+    val initRange: LongArray?,
     val endList: Boolean,
     /** SAMPLE-AES / DRM: no se puede descargar. */
     val drm: Boolean,
@@ -68,13 +73,33 @@ object HlsParser {
         var key: HlsKey? = null
         var drm = false
         var init: String? = null
+        var initRange: LongArray? = null
+        var disc = false
+        var pendingRange: LongArray? = null
+        var lastEnd = 0L
         var end = false
         var dur = 0.0
         for (l in lines) {
             when {
                 l.startsWith("#EXT-X-MEDIA-SEQUENCE:") -> seq = l.substringAfter(':').toLongOrNull() ?: 0
                 l.startsWith("#EXT-X-ENDLIST") -> end = true
-                l.startsWith("#EXT-X-MAP:") -> init = attrs(l.substringAfter(':'))["URI"]?.let { resolve(base, it) }
+                l == "#EXT-X-DISCONTINUITY" -> disc = true
+                l.startsWith("#EXT-X-BYTERANGE:") -> {
+                    val v = l.substringAfter(':')
+                    val len = v.substringBefore('@').toLongOrNull() ?: 0
+                    val off = if (v.contains('@')) v.substringAfter('@').toLongOrNull() ?: 0 else lastEnd
+                    pendingRange = longArrayOf(off, len); lastEnd = off + len
+                }
+                l.startsWith("#EXT-X-MAP:") -> {
+                    val a = attrs(l.substringAfter(':'))
+                    if (init == null) {
+                        init = a["URI"]?.let { resolve(base, it) }
+                        initRange = a["BYTERANGE"]?.let { br ->
+                            val len = br.substringBefore('@').toLongOrNull(); val off = br.substringAfter('@', "0").toLongOrNull()
+                            if (len != null && off != null) longArrayOf(off, len) else null
+                        }
+                    }
+                }
                 l.startsWith("#EXT-X-KEY:") -> {
                     val a = attrs(l.substringAfter(':'))
                     when (a["METHOD"]) {
@@ -88,12 +113,13 @@ object HlsParser {
                 }
                 l.startsWith("#EXTINF:") -> dur = l.substringAfter(':').substringBefore(',').toDoubleOrNull() ?: 0.0
                 !l.startsWith("#") -> {
-                    segs += HlsSegment(resolve(base, l), seq, dur, key)
+                    segs += HlsSegment(resolve(base, l), seq, dur, key, disc, pendingRange)
+                    disc = false; pendingRange = null
                     seq++
                 }
             }
         }
-        return HlsPlaylist.Media(HlsMedia(segs, init, end, drm))
+        return HlsPlaylist.Media(HlsMedia(segs, init, initRange, end, drm))
     }
 
     private fun hex(s: String): ByteArray =

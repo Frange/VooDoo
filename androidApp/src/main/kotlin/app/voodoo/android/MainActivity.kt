@@ -15,7 +15,16 @@ import app.voodoo.ui.VooDooApp
 import kotlinx.coroutines.launch
 
 class MainActivity : FragmentActivity() {
-    private lateinit var browser: BrowserState
+    private lateinit var browser: BrowserManager
+
+    private var galleryCb: ((Boolean) -> Unit)? = null
+    private val galleryPermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) { ok ->
+        galleryCb?.invoke(ok); galleryCb = null
+    }
+    private var deleteCb: ((Boolean) -> Unit)? = null
+    private val deleteRequest = registerForActivityResult(ActivityResultContracts.StartIntentSenderForResult()) { r ->
+        deleteCb?.invoke(r.resultCode == RESULT_OK); deleteCb = null
+    }
 
     private val notifPermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) {}
 
@@ -25,9 +34,22 @@ class MainActivity : FragmentActivity() {
             statusBarStyle = SystemBarStyle.dark(Color.TRANSPARENT),
             navigationBarStyle = SystemBarStyle.dark(Color.TRANSPARENT),
         )
-        browser = BrowserState(this)
+        browser = BrowserManager(this)
         notifPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
         bindSecureFlag(this)
+        GalleryBridge.requestPermission = { cb ->
+            galleryCb = cb
+            galleryPermission.launch(
+                if (android.os.Build.VERSION.SDK_INT >= 33) Manifest.permission.READ_MEDIA_VIDEO else Manifest.permission.READ_EXTERNAL_STORAGE
+            )
+        }
+        GalleryBridge.requestDelete = { uris, cb ->
+            runCatching {
+                deleteCb = cb
+                val pi = android.provider.MediaStore.createDeleteRequest(contentResolver, uris)
+                deleteRequest.launch(androidx.activity.result.IntentSenderRequest.Builder(pi.intentSender).build())
+            }.onFailure { deleteCb = null; cb(false) }
+        }
 
         // Comprobar actualizaciones una vez al abrir, si hay repo y token configurados.
         lifecycleScope.launch {
@@ -43,9 +65,9 @@ class MainActivity : FragmentActivity() {
         }
     }
 
-    override fun onStart() { super.onStart(); browser.onResume() }
-    override fun onStop() { browser.onPause(); super.onStop() }
-    override fun onDestroy() { browser.destroy(); BrowserHolder.current = null; super.onDestroy() }
+    override fun onStart() { super.onStart(); browser.onStart(); Graph.engine.clearCompletedNotice() }
+    override fun onStop() { browser.onStop(); super.onStop() }
+    override fun onDestroy() { GalleryBridge.requestPermission = null; GalleryBridge.requestDelete = null; browser.destroy(); BrowserHolder.current = null; super.onDestroy() }
 }
 
 /** FLAG_SECURE según el ajuste: oculta la app en "recientes" y bloquea capturas. */

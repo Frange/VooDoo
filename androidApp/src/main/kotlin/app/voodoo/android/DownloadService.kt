@@ -42,7 +42,7 @@ class DownloadService : Service() {
         return START_NOT_STICKY
     }
 
-    private fun isActive(i: DownloadItem) = i.status == DownloadStatus.DOWNLOADING || i.status == DownloadStatus.QUEUED
+    private fun isActive(i: DownloadItem) = i.status == DownloadStatus.DOWNLOADING || i.status == DownloadStatus.QUEUED || i.status == DownloadStatus.PROCESSING
 
     private fun build(active: List<DownloadItem>): android.app.Notification {
         val open = PendingIntent.getActivity(
@@ -53,8 +53,8 @@ class DownloadService : Service() {
         val avg = if (known.isEmpty()) -1 else (known.map { it.progress }.average() * 100).toInt()
         return NotificationCompat.Builder(this, DownloadEngine.CH_PROGRESS)
             .setSmallIcon(android.R.drawable.stat_sys_download)
-            .setContentTitle("VooDoo · ${active.size} descarga${if (active.size == 1) "" else "s"}")
-            .setContentText(active.firstOrNull()?.title ?: "")
+            .setContentTitle("VooDoo")
+            .setContentText(if (active.size == 1) "1 descarga en curso" else "${active.size} descargas en curso")
             .setProgress(100, avg.coerceAtLeast(0), avg < 0)
             .setOngoing(true)
             .setOnlyAlertOnce(true)

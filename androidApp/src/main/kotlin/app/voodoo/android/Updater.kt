@@ -18,7 +18,7 @@ import java.io.IOException
 
 /**
  * Actualizador contra las Releases de un repo PRIVADO de GitHub.
- * Necesita un token de solo lectura (fine-grained, permiso "Contents: read") guardado cifrado en el Keystore.
+ * Si el repo es privado necesita un token de solo lectura (fine-grained, permiso "Contents: read") guardado cifrado en el Keystore; si es público no hace falta.
  * Las releases deben llevar un .apk firmado SIEMPRE con la misma clave, o Android rechazará la actualización.
  */
 class Updater(
@@ -35,10 +35,11 @@ class Updater(
 
     private fun api(path: String, accept: String = "application/vnd.github+json"): Request.Builder {
         val repo = settings.flow.value.updateRepo
-        val token = secrets.get("github_token") ?: throw IOException("Falta el token de GitHub")
+        val token = secrets.get("github_token")?.takeIf { it.isNotBlank() }
         if (!Regex("[\\w.-]+/[\\w.-]+").matches(repo)) throw IOException("Repositorio no válido (usuario/repo)")
+        // Token opcional: con repo público no hace falta; con repo privado sí (solo lectura).
         return Request.Builder().url("https://api.github.com/repos/$repo/$path")
-            .header("Authorization", "Bearer $token")
+            .apply { if (token != null) header("Authorization", "Bearer $token") }
             .header("Accept", accept)
             .header("X-GitHub-Api-Version", "2022-11-28")
     }
@@ -47,7 +48,7 @@ class Updater(
         _state.value = UpdateState.Checking
         _state.value = try {
             val body = http.newCall(api("releases/latest").build()).execute().use {
-                if (it.code == 404) throw IOException("No hay releases (o el token no tiene acceso al repo)")
+                if (it.code == 404) throw IOException("No hay releases (si el repo es privado, falta el token)")
                 if (it.code == 401) throw IOException("Token no válido o caducado")
                 if (!it.isSuccessful) throw IOException("GitHub respondió ${it.code}")
                 Json.parseToJsonElement(it.body!!.string()).jsonObject

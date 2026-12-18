@@ -6,7 +6,7 @@ import kotlinx.serialization.Serializable
 enum class MediaKind { MP4, HLS }
 
 @Serializable
-enum class DownloadStatus { QUEUED, DOWNLOADING, PAUSED, FAILED, COMPLETED }
+enum class DownloadStatus { QUEUED, DOWNLOADING, PROCESSING, PAUSED, FAILED, COMPLETED }
 
 @Serializable
 enum class SearchEngine(val label: String, val template: String) {
@@ -28,6 +28,8 @@ data class VideoCandidate(
     val height: Int = 0,
     val bandwidth: Long = 0,
     val sizeBytes: Long = -1,
+    val sizeIsEstimate: Boolean = false,
+    val userAgent: String = "",
     val durationSec: Double = 0.0,
     /** Candidatos con el mismo grupo son calidades del mismo vídeo. */
     val group: String = id,
@@ -82,7 +84,37 @@ data class AppSettings(
     val blockedDomains: List<String> = emptyList(),
     /** Elementos ocultados por sitio: dominio -> selectores CSS. */
     val hiddenElements: Map<String, List<String>> = emptyMap(),
+    /** Se ignoran los vídeos más cortos que esto (0 = sin límite). */
+    val minDurationSec: Int = 300,
+    /** Se ignoran los vídeos más pequeños que esto, en MB (0 = sin límite). */
+    val minSizeMb: Int = 20,
+    /** Segundos que saltan los dobles toques del reproductor. */
+    val seekSeconds: Int = 10,
+    /** Guarda las páginas visitadas para sugerirlas al escribir en la barra. */
+    val saveHistory: Boolean = true,
+    /** Sitios donde se permiten siempre las ventanas emergentes (logins, paneles, filtros…). */
+    val popupAllowedSites: List<String> = emptyList(),
+    /** Sitios donde se pausa TODA la protección (anuncios, pop-ups, redirecciones, ocultar elementos). */
+    val unprotectedSites: List<String> = emptyList(),
 )
+
+/** Un vídeo de la galería del móvil (MediaStore). */
+data class GalleryVideo(
+    val id: Long,
+    val uri: String,
+    val name: String,
+    val bucket: String,
+    val sizeBytes: Long,
+    val durationMs: Long,
+    val dateAdded: Long,
+)
+
+sealed interface ImportState {
+    data object Idle : ImportState
+    data class Running(val done: Int, val total: Int, val current: String) : ImportState
+    /** removed = el usuario autorizó borrar los originales de la galería. */
+    data class Finished(val copied: Int, val failed: Int, val removed: Boolean) : ImportState
+}
 
 sealed interface UpdateState {
     data object Idle : UpdateState

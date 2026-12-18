@@ -14,7 +14,7 @@ object Graph {
         private set
     lateinit var blocker: AdBlocker
         private set
-    lateinit var sniffer: VideoSniffer
+    lateinit var history: HistoryStore
         private set
     lateinit var engine: DownloadEngine
         private set
@@ -37,7 +37,7 @@ object Graph {
         settings = SettingsRepository(app)
         secrets = SecretStore(app)
         blocker = AdBlocker(app, http)
-        sniffer = VideoSniffer(http)
+        history = HistoryStore(app)
         engine = DownloadEngine(app, http, settings)
         updater = Updater(app, http, settings, secrets)
         platform = AndroidPlatform(app)

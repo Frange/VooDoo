@@ -2,21 +2,48 @@ package app.voodoo.android
 
 /** Scripts inyectados en cada página. */
 object Js {
+    // Solo selectores muy específicos de redes publicitarias: nada genérico que pueda esconder paneles legítimos.
     private val hideSelectors = listOf(
-        "ins.adsbygoogle", ".adsbygoogle", "[id^='google_ads']", "[id^='div-gpt-ad']", "[id*='taboola']",
-        "[class*='outbrain']", "iframe[src*='doubleclick']", "iframe[src*='googlesyndication']",
-        "iframe[src*='exoclick']", "iframe[src*='popads']", "a[href*='exoclick.com']", "a[href*='juicyads.com']",
-        "[class*='ad-banner']", "[class*='adbox']", "[id*='ad-container']", "[data-ad]", "[data-ad-slot]",
+        "ins.adsbygoogle", ".adsbygoogle", "[id^='google_ads']", "[id^='div-gpt-ad']",
+        "[id^='taboola-']", "[id^='outbrain_']",
+        "iframe[src*='doubleclick.net']", "iframe[src*='googlesyndication.com']",
+        "iframe[src*='exoclick.com']", "iframe[src*='popads.net']",
+        "a[href*='exoclick.com']", "a[href*='juicyads.com']",
     ).joinToString(",")
 
-    fun build(blockPopups: Boolean, hideAds: Boolean, hidden: Map<String, List<String>> = emptyMap()): String = """
+    fun build(
+        blockPopups: Boolean, hideAds: Boolean, hidden: Map<String, List<String>> = emptyMap(),
+        unprotected: List<String> = emptyList(),
+    ): String = """
 (function(){
   if (window.__voo) return; window.__voo = 1;
-  var B = window.VooDooBridge;
+  // El puente se busca en cada uso: puede no existir aún cuando arranca el script.
+  function B(){ return window.VooDooBridge; }
+  var hn0 = location.hostname.replace(/^www\./, '');
+  var OFF = ${org.json.JSONArray(unprotected)}.some(function(d){ return hn0 === d || hn0.endsWith('.' + d); });
+  // Diagnóstico: ante un error JS no capturado, se registra el trozo de código de la web que falló.
+  try {
+    var srcSeen = {}, srcN = 0, _f = window.fetch;
+    var srcReport = function(err){
+      try {
+        if (!err || !err.stack || srcN >= 4) return;
+        var m = /(https?:\/\/[^\s)]+?):(\d+):(\d+)/.exec(err.stack);
+        if (!m || srcSeen[m[0]]) return;
+        srcSeen[m[0]] = 1; srcN++;
+        var name = m[1].split('/').pop().split('?')[0], c = +m[3];
+        _f.call(window, m[1]).then(function(r){ return r.text(); }).then(function(t){
+          var line = t.split('\n')[m[2] - 1] || '';
+          console.error('VOO-SRC ' + name + ':' + m[2] + ':' + c + ' >>> ' + line.substring(Math.max(0, c - 220), c + 120));
+        }).catch(function(){});
+      } catch(x){}
+    };
+    window.addEventListener('unhandledrejection', function(e){ srcReport(e.reason); });
+    window.addEventListener('error', function(e){ srcReport(e.error); });
+  } catch(e){}
   function send(u, k){
     try {
       if (!u || /^(blob:|data:|javascript:)/i.test(u)) return;
-      B.report(new URL(u, location.href).href, k || '', document.title || '');
+      B().report(new URL(u, location.href).href, k || '', document.title || '');
     } catch(e){}
   }
   var VIDEO_RE = /\.(m3u8|mp4|webm|mov|m4v|mkv)(\?|#|$)/i;
@@ -41,33 +68,117 @@ object Js {
     };
   } catch(e){}
   ${if (blockPopups) """
-  try {
+  if (!OFF) try {
+    var _open = window.open;
+    var LOGIN = /(^|\.)(accounts\.google\.com|appleid\.apple\.com|facebook\.com|login\.microsoftonline\.com|login\.live\.com|github\.com|discord\.com|twitter\.com|x\.com|paypal\.com|steamcommunity\.com|twitch\.tv|id\.twitch\.tv|linkedin\.com)$/;
+    var root = function(h){ return h.split('.').slice(-2).join('.'); };
     window.open = function(u){
       try {
+        if (B().popupAllowed()) return _open.apply(window, arguments);
         var active = navigator.userActivation && navigator.userActivation.isActive;
-        if (active && u && new URL(u, location.href).host === location.host) { location.href = u; }
-        else { B.popup(String(u || '')); }
+        if (active && u) {
+          var h = new URL(u, location.href).hostname;
+          // Ventana pedida tras un clic real, del mismo sitio o de un proveedor de login conocido: se permite.
+          if (root(h) === root(location.hostname) || LOGIN.test(h)) { B().expect(); return _open.apply(window, arguments); }
+        }
+        B().popup(String(u || ''));
       } catch(e){}
       return null;
     };
   } catch(e){}""" else ""}
-  try {
+  ${if (hideAds) """
+  // Muchas webs llaman a gtag()/ga()/fbq() en el mismo manejador que abre sus paneles: si no existen,
+  // el error corta el código y el panel no se abre. Se definen versiones vacías (y se ejecutan sus callbacks).
+  if (!OFF) try {
+    var noop = function(){};
+    var runCb = function(a){
+      for (var i = 0; i < a.length; i++) {
+        var x = a[i];
+        try {
+          if (typeof x === 'function') x();
+          else if (x && typeof x.event_callback === 'function') x.event_callback();
+          else if (x && typeof x.eventCallback === 'function') x.eventCallback();
+        } catch(e){}
+      }
+    };
+    window.dataLayer = window.dataLayer || [];
+    window.gtag = window.gtag || function(){ runCb(arguments); };
+    window.ga = window.ga || function(){ runCb(arguments); };
+    window.fbq = window.fbq || noop;
+    window._gaq = window._gaq || { push: function(a){ if (typeof a === 'function') { try { a(); } catch(e){} } } };
+    window.adsbygoogle = window.adsbygoogle || { push: noop, loaded: true };
+    if (!window.googletag) {
+      var self = new Proxy(function(){}, {
+        get: function(t, k){ if (k === Symbol.toPrimitive) return function(){ return ''; }; if (k === 'then') return undefined; return self; },
+        apply: function(){ return self; }
+      });
+      window.googletag = self;
+    }
+  } catch(e){}""" else ""}
+  if (!OFF) try {
     var RULES = ${org.json.JSONObject(hidden.mapValues { org.json.JSONArray(it.value) }).toString()};
     var hn = location.hostname.replace(/^www\./, ''), sels = [];
     for (var k in RULES) { if (hn === k || hn.endsWith('.' + k)) sels = sels.concat(RULES[k]); }
     if (sels.length) {
-      var css2 = sels.map(function(s){ return s + '{display:none !important}'; }).join('\n');
+      var css2 = sels.map(function(s){ return s + '{display:none !important}'; }).join('\n') + '\n[data-voo-c]{display:none !important}';
       var add2 = function(){
         if (document.getElementById('__voo_css2')) return;
-        var s = document.createElement('style'); s.id = '__voo_css2'; s.textContent = css2;
-        (document.head || document.documentElement).appendChild(s);
+        var st = document.createElement('style'); st.id = '__voo_css2'; st.textContent = css2;
+        (document.head || document.documentElement).appendChild(st);
       };
       if (document.documentElement) add2();
-      document.addEventListener('DOMContentLoaded', add2);
+      var SKIP = {SCRIPT:1, STYLE:1, NOSCRIPT:1, LINK:1, META:1};
+      // "Nuestro" = oculto por una regla del usuario o colapsado por nosotros. Lo que oculta la propia web
+      // (menús o paneles cerrados) NO cuenta: si no, su contenedor quedaría oculto y el panel nunca se abriría.
+      var ours = function(c){
+        if (c.hasAttribute('data-voo-c')) return true;
+        for (var i = 0; i < sels.length; i++) { try { if (c.matches(sels[i])) return true; } catch(x){} }
+        return false;
+      };
+      var empty = function(p){
+        var i, any = false;
+        for (i = 0; i < p.children.length; i++) {
+          var c = p.children[i];
+          if (SKIP[c.tagName]) continue;
+          if (!ours(c)) return false;
+          any = true;
+        }
+        for (i = 0; i < p.childNodes.length; i++) {
+          var n = p.childNodes[i];
+          if (n.nodeType === 3 && n.textContent.trim()) return false;
+        }
+        return any;
+      };
+      // Al ocultar algo, los contenedores que se quedan vacíos también se ocultan (sin hueco). Es reversible:
+      // si la web añade contenido después, el contenedor vuelve a mostrarse.
+      var run = function(){
+        try {
+          [].slice.call(document.querySelectorAll('[data-voo-c]')).reverse().forEach(function(p){
+            if (!empty(p)) p.removeAttribute('data-voo-c');
+          });
+        } catch(x){}
+        sels.forEach(function(s){
+          try {
+            document.querySelectorAll(s).forEach(function(e){
+              var p = e.parentElement;
+              while (p && p !== document.body && p !== document.documentElement && empty(p)) {
+                p.setAttribute('data-voo-c', ''); p = p.parentElement;
+              }
+            });
+          } catch(x){}
+        });
+      };
+      var timer = null;
+      var sched = function(){ clearTimeout(timer); timer = setTimeout(run, 250); };
+      document.addEventListener('DOMContentLoaded', function(){
+        add2(); run();
+        try { new MutationObserver(sched).observe(document.documentElement, {childList: true, subtree: true}); } catch(x){}
+      });
+      window.addEventListener('load', run);
     }
   } catch(e){}
   ${if (hideAds) """
-  try {
+  if (!OFF) try {
     var css = "${hideSelectors.replace("\"", "\\\"")}{display:none !important}";
     var add = function(){
       if (document.getElementById('__voo_css')) return;
@@ -80,12 +191,16 @@ object Js {
 })();
 """
 
-    /** Selector de elementos: el usuario toca un bloque y se resalta; Kotlin recibe el selector CSS. */
+    /**
+     * Selector de elementos con selección múltiple: tocar marca/desmarca. Vista previa = oculta los marcados
+     * (y los contenedores que queden vacíos) para ver cómo quedaría. Kotlin guarda con __vooPickCommit().
+     */
     const val PICKER = """
 (function(){
-  if (window.__vooPickStop) window.__vooPickStop();
-  var last = null;
-  function sel(el){
+  if (window.__vooPickStop) window.__vooPickStop(false);
+  var sel = new Map(), previewing = false, changed = [];
+  var SKIP = {SCRIPT:1, STYLE:1, NOSCRIPT:1, LINK:1, META:1};
+  function cssPath(el){
     if (el.id && document.querySelectorAll('#' + CSS.escape(el.id)).length === 1) return '#' + CSS.escape(el.id);
     var path = [];
     while (el && el.nodeType === 1 && el !== document.body) {
@@ -103,20 +218,100 @@ object Js {
     }
     return path.join(' > ');
   }
-  function clear(){ if (last) { last.style.outline = last.__vooOutline || ''; last = null; } }
+  function outline(el, on){
+    if (on) { if (el.__vo === undefined) el.__vo = el.style.outline; el.style.outline = '3px solid #ff3b6b'; }
+    else { el.style.outline = el.__vo || ''; el.__vo = undefined; }
+  }
+  var gone = new Set();
+  function hide(el){
+    changed.push([el, el.style.getPropertyValue('display'), el.style.getPropertyPriority('display')]);
+    el.style.setProperty('display', 'none', 'important');
+    gone.add(el);
+  }
+  function collapse(p){
+    while (p && p !== document.body && p !== document.documentElement) {
+      var vis = false, txt = false, i;
+      for (i = 0; i < p.children.length; i++) {
+        var c = p.children[i];
+        if (SKIP[c.tagName]) continue;
+        if (!gone.has(c)) { vis = true; break; }
+      }
+      for (i = 0; i < p.childNodes.length; i++) {
+        var n = p.childNodes[i];
+        if (n.nodeType === 3 && n.textContent.trim()) { txt = true; break; }
+      }
+      if (vis || txt) break;
+      hide(p); p = p.parentElement;
+    }
+  }
   function handler(e){
     e.preventDefault(); e.stopPropagation(); e.stopImmediatePropagation();
-    var el = e.target; if (!el || el === document.documentElement || el === document.body) return;
-    clear(); last = el; el.__vooOutline = el.style.outline; el.style.outline = '3px solid #ff3b6b';
-    var d = el.tagName.toLowerCase() + (el.className && typeof el.className === 'string' ? '.' + el.className.trim().split(/\s+/).slice(0, 2).join('.') : '');
-    window.VooDooBridge.pick(sel(el), d);
+    if (previewing) return;
+    var el = e.target;
+    if (!el || el === document.documentElement || el === document.body) return;
+    if (sel.has(el)) { outline(el, false); sel.delete(el); }
+    else { sel.set(el, cssPath(el)); outline(el, true); }
+    window.VooDooBridge.picked(sel.size);
   }
-  ['click', 'auxclick', 'submit'].forEach(function(t){ document.addEventListener(t, handler, true); });
-  window.__vooPickStop = function(){
-    clear();
+  window.__vooPickPreview = function(on){
+    if (on === previewing) return;
+    previewing = on;
+    if (on) {
+      sel.forEach(function(s, el){ outline(el, false); });
+      sel.forEach(function(s, el){ hide(el); });
+      sel.forEach(function(s, el){ collapse(el.parentElement); });
+    } else {
+      for (var i = changed.length - 1; i >= 0; i--) {
+        var c = changed[i];
+        if (c[1]) c[0].style.setProperty('display', c[1], c[2]); else c[0].style.removeProperty('display');
+      }
+      changed = []; gone.clear();
+      sel.forEach(function(s, el){ outline(el, true); });
+    }
+  };
+  window.__vooPickCommit = function(){ var a = []; sel.forEach(function(s){ a.push(s); }); return JSON.stringify(a); };
+  window.__vooPickStop = function(keep){
+    if (!keep && previewing) window.__vooPickPreview(false);
+    if (!previewing) sel.forEach(function(s, el){ outline(el, false); });
     ['click', 'auxclick', 'submit'].forEach(function(t){ document.removeEventListener(t, handler, true); });
     window.__vooPickStop = null;
   };
+  ['click', 'auxclick', 'submit'].forEach(function(t){ document.addEventListener(t, handler, true); });
 })();
+"""
+
+    /** Describe qué cubre la pantalla (capas grandes, modales, estado de html/body) para diagnosticar bloqueos. */
+    const val ANALYZE = """
+(function(){
+  var out = [], W = innerWidth, H = innerHeight;
+  function d(el){
+    var s = getComputedStyle(el), r = el.getBoundingClientRect();
+    var cls = (typeof el.className === 'string' && el.className) ? '.' + el.className.trim().split(/\s+/).slice(0, 3).join('.') : '';
+    return el.tagName.toLowerCase() + (el.id ? '#' + el.id : '') + cls +
+      ' pos=' + s.position + ' z=' + s.zIndex + ' disp=' + s.display + ' vis=' + s.visibility + ' op=' + s.opacity +
+      ' bg=' + s.backgroundColor + ' pe=' + s.pointerEvents + ' ov=' + s.overflow +
+      ' size=' + Math.round(r.width) + 'x' + Math.round(r.height) + '@' + Math.round(r.left) + ',' + Math.round(r.top) +
+      ' kids=' + el.children.length;
+  }
+  try {
+    out.push('VISTA ' + W + 'x' + H + ' dpr=' + devicePixelRatio + ' zoom=' + (window.visualViewport ? visualViewport.scale : 1));
+    out.push('HTML ' + d(document.documentElement));
+    out.push('BODY ' + d(document.body));
+    var all = document.body.getElementsByTagName('*'), n = 0;
+    for (var i = 0; i < all.length && n < 12; i++) {
+      var el = all[i], s = getComputedStyle(el);
+      if ((s.position === 'fixed' || s.position === 'absolute' || el.tagName === 'DIALOG') && s.display !== 'none') {
+        var r = el.getBoundingClientRect();
+        if (r.width * r.height > W * H * 0.15) { out.push('CAPA ' + d(el)); n++; }
+      }
+    }
+    var m = document.querySelectorAll('[class*=modal],[class*=popup],[class*=overlay],[class*=backdrop],[class*=dialog],[role=dialog],dialog');
+    for (var j = 0; j < m.length && j < 14; j++) out.push('MODAL ' + d(m[j]));
+    var pts = [[0.5, 0.5], [0.5, 0.25], [0.5, 0.75]];
+    pts.forEach(function(p){ var t = document.elementFromPoint(W * p[0], H * p[1]); if (t) out.push('EN ' + Math.round(p[0] * 100) + '%,' + Math.round(p[1] * 100) + '% ' + d(t)); });
+    out.push('IFRAMES ' + document.querySelectorAll('iframe').length + '  DIALOG_ABIERTOS ' + document.querySelectorAll('dialog[open]').length);
+  } catch(e){ out.push('ERROR analizando: ' + e.message); }
+  return JSON.stringify(out);
+})()
 """
 }

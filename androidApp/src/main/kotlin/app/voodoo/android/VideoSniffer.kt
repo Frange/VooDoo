@@ -74,6 +74,9 @@ class VideoSniffer(private val http: OkHttpClient) {
         return b
     }
 
+    private fun minSize() = Graph.settings.flow.value.minSizeMb * 1_048_576L
+    private fun minDur() = Graph.settings.flow.value.minDurationSec
+
     private fun probeDirect(url: String, page: String) {
         var size = -1L
         var type: String? = null
@@ -86,34 +89,68 @@ class VideoSniffer(private val http: OkHttpClient) {
         val t = type ?: ""
         val isVideo = t.startsWith("video/") || t.contains("octet-stream") || t.contains("mp4") || t.contains("mpegurl")
         if (!isVideo || t.contains("mpegurl")) return
-        if (size in 0..150_000) return // trailers diminutos / píxeles de seguimiento
-        add(
-            VideoCandidate(
-                id = hash(url), url = url, pageUrl = page, title = niceTitle(url), kind = MediaKind.MP4,
-                label = "Original", sizeBytes = size,
-            )
+        if (size in 0 until minSize()) return
+        val c = VideoCandidate(
+            id = hash(url), url = url, pageUrl = page, title = niceTitle(url), kind = MediaKind.MP4,
+            label = "Original", sizeBytes = size,
         )
+        add(c)
+        // La duración se averigua después (lee solo la cabecera del MP4).
+        val dur = mediaDuration(url, page)
+        if (dur > 0) {
+            if (minDur() > 0 && dur < minDur()) _found.update { l -> l.filterNot { it.id == c.id } }
+            else _found.update { l -> l.map { if (it.id == c.id) it.copy(durationSec = dur) else it } }
+        }
     }
 
-    private fun probeHls(url: String, page: String) {
-        val text = http.newCall(requestFor(url, page).build()).execute().use { r ->
-            if (!r.isSuccessful) return
-            val body = r.body ?: return
-            if (body.contentLength() > 3_000_000) return
+    private fun mediaDuration(url: String, page: String): Double {
+        val r = android.media.MediaMetadataRetriever()
+        return try {
+            val h = HashMap<String, String>()
+            if (userAgent.isNotBlank()) h["User-Agent"] = userAgent
+            if (page.isNotBlank()) h["Referer"] = page
+            CookieManager.getInstance().getCookie(url)?.let { h["Cookie"] = it }
+            r.setDataSource(url, h)
+            (r.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L) / 1000.0
+        } catch (e: Exception) {
+            0.0
+        } finally {
+            runCatching { r.release() }
+        }
+    }
+
+    private fun fetchText(url: String, page: String): String? =
+        http.newCall(requestFor(url, page).build()).execute().use { r ->
+            if (!r.isSuccessful) return null
+            val body = r.body ?: return null
+            if (body.contentLength() > 3_000_000) return null
             body.string()
         }
+
+    private fun probeHls(url: String, page: String) {
+        val text = fetchText(url, page) ?: return
         if (!text.trimStart().startsWith("#EXTM3U")) return
         when (val p = HlsParser.parse(url, text)) {
             is HlsPlaylist.Master -> {
                 // Las variantes se pedirán luego; no deben aparecer como vídeos sueltos.
                 p.variants.forEach { seen.add(it.url) }
+                if (p.variants.isEmpty()) return
+                // Una variante cualquiera basta para saber la duración (todas duran lo mismo).
+                val probe = fetchText(p.variants.first().url, page) ?: return
+                val m = (HlsParser.parse(p.variants.first().url, probe) as? HlsPlaylist.Media)?.media ?: return
+                if (m.drm || !m.endList || m.segments.isEmpty()) return // DRM o directo infinito
+                val dur = m.duration
+                if (minDur() > 0 && dur < minDur()) return
                 val group = hash(url)
                 p.variants.sortedByDescending { it.height * 10_000_000L + it.bandwidth }.forEach { v ->
+                    val est = if (v.bandwidth > 0) (v.bandwidth / 8.0 * dur).toLong() else -1L
+                    if (est in 0 until minSize()) return@forEach
                     add(
                         VideoCandidate(
                             id = hash(v.url), url = v.url, pageUrl = page, title = niceTitle(url), kind = MediaKind.HLS,
                             label = if (v.height > 0) "${v.height}p" else "${v.bandwidth / 1000} kbps",
-                            height = v.height, bandwidth = v.bandwidth, group = group,
+                            height = v.height, bandwidth = v.bandwidth, sizeBytes = est, sizeIsEstimate = true,
+                            durationSec = dur, group = group,
                         )
                     )
                 }
@@ -121,7 +158,7 @@ class VideoSniffer(private val http: OkHttpClient) {
             is HlsPlaylist.Media -> {
                 val m = p.media
                 if (m.drm || !m.endList || m.segments.isEmpty()) return // DRM o directo infinito
-                if (m.duration in 0.1..8.0) return // clips de anuncio
+                if (minDur() > 0 && m.duration < minDur()) return
                 add(
                     VideoCandidate(
                         id = hash(url), url = url, pageUrl = page, title = niceTitle(url), kind = MediaKind.HLS,
@@ -133,7 +170,7 @@ class VideoSniffer(private val http: OkHttpClient) {
     }
 
     private fun add(c: VideoCandidate) {
-        _found.update { list -> if (list.any { it.url == c.url }) list else list + c }
+        _found.update { list -> if (list.any { it.url == c.url }) list else list + c.copy(userAgent = userAgent) }
     }
 
     private fun niceTitle(url: String): String {

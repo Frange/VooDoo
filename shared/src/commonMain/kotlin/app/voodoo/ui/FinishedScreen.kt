@@ -37,6 +37,8 @@ fun FinishedScreen(platform: VooDooPlatform) {
     var sort by rememberSaveable { mutableStateOf(Sort.RECENT) }
     var selected by remember { mutableStateOf(setOf<String>()) }
     var confirmDelete by remember { mutableStateOf(false) }
+    var picker by remember { mutableStateOf(false) }
+    if (picker) { GalleryPicker(platform) { picker = false }; return }
 
     val done = all.filter { it.status == DownloadStatus.COMPLETED }.let { l ->
         when (sort) {
@@ -62,11 +64,15 @@ fun FinishedScreen(platform: VooDooPlatform) {
                 IconButton(onClick = { confirmDelete = true }) { Icon(Icons.Default.Delete, "Eliminar seleccionados") }
             }
         } else {
-            ScreenTitle("Finalizado", if (done.isEmpty()) null else "${done.size} · ${formatBytes(done.sumOf { it.bytesDownloaded })}")
+            ScreenTitle("Reproductor", if (done.isEmpty()) null else "${done.size} · ${formatBytes(done.sumOf { it.bytesDownloaded })}")
         }
 
+        if (!selecting) {
+            OutlinedButton(onClick = { picker = true }, modifier = Modifier.padding(horizontal = 16.dp)) { Text("Ocultar vídeos de la galería") }
+            Spacer(Modifier.height(6.dp))
+        }
         if (done.isEmpty()) {
-            EmptyState(Icons.Default.VideoLibrary, "Aún no hay vídeos", "Los vídeos descargados aparecen aquí y solo se ven desde VooDoo, no en la galería.")
+            EmptyState(Icons.Default.VideoLibrary, "Aún no hay vídeos", "Aquí aparecen los vídeos descargados y los que ocultes de la galería. Solo se ven desde VooDoo.")
         } else {
             Row(
                 Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp),

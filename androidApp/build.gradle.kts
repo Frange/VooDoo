@@ -8,8 +8,8 @@ plugins {
     alias(libs.plugins.kotlinSerialization)
 }
 
-val appVersionName = (findProperty("versionName") as String?) ?: "0.1.0"
-val appVersionCode = ((findProperty("versionCode") as String?) ?: "1").toInt()
+val appVersionName = (findProperty("versionName") as String?) ?: "0.2.0"
+val appVersionCode = ((findProperty("versionCode") as String?) ?: "2").toInt()
 
 android {
     namespace = "app.voodoo.android"
@@ -68,5 +68,9 @@ dependencies {
     implementation(libs.androidx.lifecycle.runtime)
     implementation(libs.androidx.lifecycle.process)
     implementation(libs.media3.exoplayer)
+    implementation(libs.media3.hls)
+    implementation(libs.media3.transformer)
     implementation(libs.media3.ui)
+    testImplementation("junit:junit:4.13.2")
+    testImplementation("org.json:json:20240303")
 }

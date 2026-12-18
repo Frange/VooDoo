@@ -24,6 +24,18 @@ import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import android.net.Uri
+import android.os.Handler
+import android.os.Looper
+import androidx.media3.common.MediaItem
+import androidx.media3.common.MimeTypes
+import androidx.media3.transformer.Composition
+import androidx.media3.transformer.EditedMediaItem
+import androidx.media3.transformer.ExportException
+import androidx.media3.transformer.ExportResult
+import androidx.media3.transformer.ProgressHolder
+import androidx.media3.transformer.Transformer
+import kotlin.coroutines.resume
 import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
@@ -62,12 +74,12 @@ class DownloadEngine(
 
     // ---------- API ----------
 
-    fun enqueue(c: VideoCandidate, userAgent: String) {
+    fun enqueue(c: VideoCandidate) {
         if (_items.value.any { it.url == c.url && it.status != DownloadStatus.FAILED }) return
         val item = DownloadItem(
             id = c.id + "-" + System.currentTimeMillis().toString(36),
             title = c.title, url = c.url, pageUrl = c.pageUrl, kind = c.kind, label = c.label,
-            userAgent = userAgent, totalBytes = c.sizeBytes, createdAt = System.currentTimeMillis(),
+            userAgent = c.userAgent, totalBytes = c.sizeBytes, createdAt = System.currentTimeMillis(),
         )
         _items.update { it + item }
         persist()
@@ -93,11 +105,28 @@ class DownloadEngine(
         jobs[id]?.cancel()
         _items.update { l -> l.filterNot { it.id == id } }
         File(dir, "$id.part").delete()
-        if (item?.status == DownloadStatus.COMPLETED) item.filePath?.let { File(it).delete() }
+        File(dir, "$id.hls").deleteRecursively()
+        File(dir, "$id.mp4.part").delete()
+        if (item?.status == DownloadStatus.COMPLETED) item.filePath?.let { p ->
+            val f = File(p)
+            // Las descargas HLS son una carpeta (trozos + index.m3u8): se borra entera.
+            if (f.name == "index.m3u8" && f.parentFile != dir) f.parentFile?.deleteRecursively() else f.delete()
+        }
         persist()
     }
 
     fun delete(id: String) = cancel(id)
+
+    /** Registra un vídeo que ya está en la carpeta de VooDoo (importado de la galería). */
+    fun addLocal(file: File, title: String) {
+        val item = DownloadItem(
+            id = "loc-" + System.nanoTime().toString(36), title = title, url = "", pageUrl = "", kind = MediaKind.MP4,
+            label = "Galería", status = DownloadStatus.COMPLETED, bytesDownloaded = file.length(), totalBytes = file.length(),
+            filePath = file.absolutePath, createdAt = System.currentTimeMillis(),
+        )
+        _items.update { it + item }
+        persist()
+    }
 
     // ---------- Planificador ----------
 
@@ -146,7 +175,8 @@ class DownloadEngine(
 
     // ---------- MP4 directo (con reanudación por Range) ----------
 
-    private class Result(val file: File, val ext: String)
+    /** folder != null: descarga HLS guardada como carpeta de trozos + index.m3u8 (se reproduce con el soporte HLS nativo). */
+    private class Result(val file: File, val ext: String, val folder: File? = null)
 
     private suspend fun downloadDirect(item: DownloadItem, allowRestart: Boolean = true): Result {
         val part = File(dir, "${item.id}.part")
@@ -205,43 +235,124 @@ class DownloadEngine(
         val segs = media.segments
         if (segs.isEmpty()) throw IOException("Lista de reproducción vacía")
 
-        val part = File(dir, "${item.id}.part")
-        var done = item.segmentsDone
-        if (!part.exists()) done = 0
+        // Se conserva la estructura original (trozos + lista): así el reproductor respeta las duraciones y
+        // discontinuidades reales y se puede saltar a cualquier punto. Pegar los trozos en un solo .ts rompía
+        // la duración y el avance cuando cada trozo trae sus propias marcas de tiempo.
+        val folder = File(dir, "${item.id}.hls").apply { mkdirs() }
+        val ext = if (media.fmp4) "m4s" else "ts"
+        fun segFile(i: Int) = File(folder, "seg%05d.%s".format(i, ext))
+        val initFile = File(folder, "init.mp4")
         val keys = HashMap<String, ByteArray>()
-        mutate(item.id) { it.copy(segmentsTotal = segs.size) }
 
-        RandomAccessFile(part, "rw").use { raf ->
-            if (done == 0) {
-                raf.setLength(0)
-                media.initUrl?.let { raf.write(fetch(it, item)) }
-            } else {
-                raf.setLength(item.bytesDownloaded.coerceAtLeast(0))
+        if (media.initUrl != null && (!initFile.exists() || initFile.length() == 0L)) {
+            atomicWrite(initFile, fetch(media.initUrl, item, media.initRange))
+        }
+        var done = 0
+        while (done < segs.size && segFile(done).let { it.exists() && it.length() > 0 }) done++
+        var bytes = (0 until done).sumOf { segFile(it).length() } + (if (initFile.exists()) initFile.length() else 0L)
+        mutate(item.id) { it.copy(segmentsTotal = segs.size, segmentsDone = done, bytesDownloaded = bytes) }
+
+        var lastT = SystemClock.elapsedRealtime()
+        var lastB = bytes
+        while (done < segs.size) {
+            currentCoroutineContext().ensureActive()
+            val chunk = (done until minOf(done + PARALLEL_SEGMENTS, segs.size)).toList()
+            val sizes = coroutineScope {
+                chunk.map { i ->
+                    async {
+                        val data = fetchSegment(segs[i], item, keys)
+                        atomicWrite(segFile(i), data)
+                        data.size.toLong()
+                    }
+                }.awaitAll()
             }
-            raf.seek(raf.length())
-            var lastT = SystemClock.elapsedRealtime()
-            var lastB = raf.length()
-            while (done < segs.size) {
-                currentCoroutineContext().ensureActive()
-                val chunk = segs.subList(done, minOf(done + PARALLEL_SEGMENTS, segs.size))
-                val data = coroutineScope { chunk.map { s -> async { fetchSegment(s, item, keys) } }.awaitAll() }
-                data.forEach { raf.write(it) }
-                done += chunk.size
-                val bytes = raf.length()
-                val now = SystemClock.elapsedRealtime()
-                val speed = if (now > lastT) (bytes - lastB) * 1000 / (now - lastT) else 0
-                lastT = now; lastB = bytes
-                mutate(item.id) {
-                    it.copy(segmentsDone = done, bytesDownloaded = bytes, speedBps = speed, totalBytes = bytes * segs.size / done)
+            done += chunk.size
+            bytes += sizes.sum()
+            val now = SystemClock.elapsedRealtime()
+            val speed = if (now > lastT) (bytes - lastB) * 1000 / (now - lastT) else 0
+            lastT = now; lastB = bytes
+            mutate(item.id) {
+                it.copy(segmentsDone = done, bytesDownloaded = bytes, speedBps = speed, totalBytes = bytes * segs.size / done)
+            }
+            if (now - lastPersist > 5000) persist()
+        }
+
+        val sb = StringBuilder("#EXTM3U\n#EXT-X-VERSION:7\n")
+        sb.append("#EXT-X-TARGETDURATION:${kotlin.math.ceil(segs.maxOf { it.duration }).toInt().coerceAtLeast(1)}\n")
+        sb.append("#EXT-X-MEDIA-SEQUENCE:0\n#EXT-X-PLAYLIST-TYPE:VOD\n")
+        val mapLine = if (media.initUrl != null) "#EXT-X-MAP:URI=\"init.mp4\"\n" else ""
+        sb.append(mapLine)
+        segs.forEachIndexed { i, s ->
+            if (s.discontinuity) { sb.append("#EXT-X-DISCONTINUITY\n"); sb.append(mapLine) }
+            sb.append("#EXTINF:").append(String.format(java.util.Locale.US, "%.3f", s.duration)).append(",\n")
+            sb.append(segFile(i).name).append('\n')
+        }
+        sb.append("#EXT-X-ENDLIST\n")
+        val index = File(folder, "index.m3u8")
+        index.writeText(sb.toString())
+
+        // Se unen los trozos en UN solo MP4 (sin recomprimir). Si no fuera posible, el vídeo se conserva como
+        // carpeta de trozos + lista, que se reproduce igualmente.
+        mutate(item.id) { it.copy(status = DownloadStatus.PROCESSING, segmentsDone = 0, speedBps = 0) }
+        val single = File(dir, "${item.id}.mp4.part")
+        if (remuxToMp4(index, single, item.id, segs.size)) {
+            folder.deleteRecursively()
+            return Result(single, "mp4")
+        }
+        single.delete()
+        return Result(index, "m3u8", folder)
+    }
+
+    private suspend fun remuxToMp4(playlist: File, out: File, id: String, totalSegs: Int): Boolean {
+        out.delete()
+        val ok = withTimeoutOrNull(30 * 60_000L) {
+            withContext(Dispatchers.Main) {
+                suspendCancellableCoroutine<Boolean> { cont ->
+                    val main = Handler(Looper.getMainLooper())
+                    val holder = ProgressHolder()
+                    var transformer: Transformer? = null
+                    val ticker = object : Runnable {
+                        override fun run() {
+                            val t = transformer ?: return
+                            if (t.getProgress(holder) == Transformer.PROGRESS_STATE_AVAILABLE) {
+                                mutate(id) { it.copy(segmentsDone = holder.progress * totalSegs / 100) }
+                            }
+                            main.postDelayed(this, 500)
+                        }
+                    }
+                    val listener = object : Transformer.Listener {
+                        override fun onCompleted(composition: Composition, exportResult: ExportResult) {
+                            main.removeCallbacks(ticker); if (cont.isActive) cont.resume(true)
+                        }
+
+                        override fun onError(composition: Composition, exportResult: ExportResult, exportException: ExportException) {
+                            main.removeCallbacks(ticker); if (cont.isActive) cont.resume(false)
+                        }
+                    }
+                    try {
+                        val t = Transformer.Builder(ctx).addListener(listener).build()
+                        transformer = t
+                        val mi = MediaItem.Builder().setUri(Uri.fromFile(playlist)).setMimeType(MimeTypes.APPLICATION_M3U8).build()
+                        t.start(EditedMediaItem.Builder(mi).build(), out.absolutePath)
+                        main.post(ticker)
+                    } catch (e: Exception) {
+                        if (cont.isActive) cont.resume(false)
+                    }
+                    cont.invokeOnCancellation { main.post { main.removeCallbacks(ticker); runCatching { transformer?.cancel() } } }
                 }
-                if (now - lastPersist > 5000) persist()
             }
         }
-        return Result(part, if (media.fmp4) "mp4" else "ts")
+        return ok == true && out.exists() && out.length() > 0
+    }
+
+    private fun atomicWrite(target: File, data: ByteArray) {
+        val tmp = File(target.parentFile, target.name + ".tmp")
+        tmp.writeBytes(data)
+        if (!tmp.renameTo(target)) { tmp.copyTo(target, overwrite = true); tmp.delete() }
     }
 
     private suspend fun fetchSegment(s: HlsSegment, item: DownloadItem, keys: MutableMap<String, ByteArray>): ByteArray {
-        val raw = fetch(s.url, item)
+        val raw = fetch(s.url, item, s.range)
         val k = s.key ?: return raw
         val keyBytes = synchronized(keys) { keys[k.uri] } ?: fetch(k.uri, item).also { synchronized(keys) { keys[k.uri] = it } }
         val iv = k.iv ?: ByteArray(16).also { b ->
@@ -253,14 +364,19 @@ class DownloadEngine(
         return c.doFinal(raw)
     }
 
-    private suspend fun fetch(url: String, item: DownloadItem, attempts: Int = 3): ByteArray {
+    private suspend fun fetch(url: String, item: DownloadItem, range: LongArray? = null, attempts: Int = 3): ByteArray {
         var last: Exception? = null
         repeat(attempts) { n ->
             currentCoroutineContext().ensureActive()
             try {
-                http.newCall(request(url, item).build()).execute().use { r ->
+                val req = request(url, item).apply {
+                    range?.let { header("Range", "bytes=${it[0]}-${it[0] + it[1] - 1}") }
+                }.build()
+                http.newCall(req).execute().use { r ->
                     if (!r.isSuccessful) throw IOException("HTTP ${r.code}")
-                    return r.body!!.bytes()
+                    val bytes = r.body!!.bytes()
+                    // Si el servidor ignora Range y manda el fichero entero, se recorta aquí.
+                    return if (range != null && r.code == 200) bytes.copyOfRange(range[0].toInt(), minOf(bytes.size.toLong(), range[0] + range[1]).toInt()) else bytes
                 }
             } catch (e: IOException) {
                 last = e
@@ -283,6 +399,22 @@ class DownloadEngine(
     private fun finish(id: String, r: Result) {
         val item = get(id) ?: return
         val base = sanitize("${item.title} [${item.label}]")
+        if (r.folder != null) {
+            var target = File(dir, base)
+            var n = 2
+            while (target.exists()) target = File(dir, "$base ($n)").also { n++ }
+            if (!r.folder.renameTo(target)) throw IOException("No se pudo guardar el vídeo")
+            val size = target.walkTopDown().filter { it.isFile }.sumOf { it.length() }
+            mutate(id) {
+                it.copy(
+                    status = DownloadStatus.COMPLETED, filePath = File(target, "index.m3u8").absolutePath, bytesDownloaded = size,
+                    totalBytes = size, speedBps = 0, error = null,
+                )
+            }
+            persist()
+            notifyDone()
+            return
+        }
         var target = File(dir, "$base.${r.ext}")
         var n = 2
         while (target.exists()) target = File(dir, "$base ($n).${r.ext}").also { n++ }
@@ -296,7 +428,7 @@ class DownloadEngine(
             )
         }
         persist()
-        notifyDone(item.title)
+        notifyDone()
     }
 
     private fun sanitize(s: String): String =
@@ -319,7 +451,7 @@ class DownloadEngine(
     }.getOrDefault(emptyList()).mapNotNull {
         when {
             it.status == DownloadStatus.COMPLETED && it.filePath?.let { p -> File(p).exists() } != true -> null
-            it.status == DownloadStatus.DOWNLOADING || it.status == DownloadStatus.QUEUED -> it.copy(status = DownloadStatus.PAUSED, speedBps = 0)
+            it.status == DownloadStatus.DOWNLOADING || it.status == DownloadStatus.QUEUED || it.status == DownloadStatus.PROCESSING -> it.copy(status = DownloadStatus.PAUSED, speedBps = 0)
             else -> it
         }
     }
@@ -336,7 +468,18 @@ class DownloadEngine(
         nm.createNotificationChannel(NotificationChannel(CH_DONE, "Descargas completadas", NotificationManager.IMPORTANCE_DEFAULT))
     }
 
-    private fun notifyDone(title: String) {
+    private val completedUnseen = java.util.concurrent.atomic.AtomicInteger()
+
+    /** Al abrir la app se limpian el contador y la notificación de completadas. */
+    fun clearCompletedNotice() {
+        completedUnseen.set(0)
+        NotificationManagerCompat.from(ctx).cancel(NOTIF_DONE)
+    }
+
+    /** Notificación genérica ("2 vídeos descargados"): nunca revela qué se ha descargado. */
+    private fun notifyDone() {
+        // Si la app está a la vista no hace falta avisar.
+        if (androidx.lifecycle.ProcessLifecycleOwner.get().lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.STARTED)) return
         if (ContextCompat.checkSelfPermission(ctx, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) return
         val open = PendingIntent.getActivity(
             ctx, 0, Intent(ctx, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP),
@@ -344,18 +487,19 @@ class DownloadEngine(
         )
         val n = NotificationCompat.Builder(ctx, CH_DONE)
             .setSmallIcon(R.drawable.ic_stat_voodoo)
-            .setContentTitle("Descarga completada")
-            .setContentText(title)
+            .setContentTitle("VooDoo")
+            .setContentText(completedUnseen.incrementAndGet().let { if (it == 1) "1 vídeo descargado" else "$it vídeos descargados" })
             .setContentIntent(open)
             .setAutoCancel(true)
             .setVisibility(NotificationCompat.VISIBILITY_SECRET)
             .build()
-        NotificationManagerCompat.from(ctx).notify(title.hashCode(), n)
+        NotificationManagerCompat.from(ctx).notify(NOTIF_DONE, n)
     }
 
     companion object {
         const val CH_PROGRESS = "progress"
         const val CH_DONE = "done"
+        private const val NOTIF_DONE = 2
         private const val PARALLEL_SEGMENTS = 6
     }
 }
