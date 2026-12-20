@@ -61,7 +61,8 @@ fun BrowserScreen(manager: BrowserManager, platform: VooDooPlatform, onOpenDownl
 
     LaunchedEffect(manager) {
         manager.events.collect { e ->
-            val r = snackbar.showSnackbar(e.text, e.actionLabel, duration = SnackbarDuration.Short)
+            snackbar.currentSnackbarData?.dismiss()
+            val r = snackbar.showSnackbar(e.text, e.actionLabel, duration = if (e.actionLabel != null) SnackbarDuration.Long else SnackbarDuration.Short)
             if (r == SnackbarResult.ActionPerformed) e.action?.invoke()
         }
     }
@@ -102,7 +103,7 @@ fun BrowserScreen(manager: BrowserManager, platform: VooDooPlatform, onOpenDownl
                 }
             }
         }
-        SnackbarHost(snackbar, Modifier.align(Alignment.BottomCenter))
+        SnackbarHost(snackbar, Modifier.align(Alignment.BottomStart).padding(end = 88.dp)) // deja libre el botón flotante de descarga
     }
 
     state.linkMenu?.let { link ->
@@ -119,7 +120,7 @@ fun BrowserScreen(manager: BrowserManager, platform: VooDooPlatform, onOpenDownl
                 LinkAction(Icons.Default.Tab, "Abrir en pestaña nueva en segundo plano") {
                     state.linkMenu = null
                     manager.newTab(link, select = false)
-                    scope.launch { snackbar.showSnackbar("Abierto en una pestaña nueva") }
+                    scope.launch { snackbar.currentSnackbarData?.dismiss(); snackbar.showSnackbar("Abierto en una pestaña nueva", duration = SnackbarDuration.Short) }
                 }
                 LinkAction(Icons.Default.ContentCopy, "Copiar dirección del enlace") {
                     clipboard.setText(androidx.compose.ui.text.AnnotatedString(link)); state.linkMenu = null
@@ -157,9 +158,10 @@ fun BrowserScreen(manager: BrowserManager, platform: VooDooPlatform, onOpenDownl
             DetectedList(detected, downloads.map { it.url }.toSet()) { c ->
                 platform.download(c)
                 sheet = false // se minimiza y la descarga empieza directamente
+                // Aviso breve y sin botón: con botón, el cartel se quedaba fijo y tapaba el botón flotante de descarga.
                 scope.launch {
-                    val r = snackbar.showSnackbar("Descargando ${c.label}…", "Ver")
-                    if (r == SnackbarResult.ActionPerformed) onOpenDownloads()
+                    snackbar.currentSnackbarData?.dismiss()
+                    snackbar.showSnackbar("Descargando ${c.label}…", duration = SnackbarDuration.Short)
                 }
             }
         }

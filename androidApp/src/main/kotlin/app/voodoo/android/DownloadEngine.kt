@@ -295,12 +295,104 @@ class DownloadEngine(
         // carpeta de trozos + lista, que se reproduce igualmente.
         mutate(item.id) { it.copy(status = DownloadStatus.PROCESSING, segmentsDone = 0, speedBps = 0) }
         val single = File(dir, "${item.id}.mp4.part")
-        if (remuxToMp4(index, single, item.id, segs.size)) {
+        // 1º: copia directa de las muestras con MediaMuxer (sin recodificar: segundos). 2º, solo si falla: Transformer.
+        val fast = runCatching {
+            withContext(Dispatchers.IO) {
+                remuxFast(segs.size, { segFile(it) }, initFile.takeIf { media.initUrl != null && it.exists() }, segs.map { it.duration }, single, item.id)
+            }
+        }.getOrElse { e -> if (e is kotlinx.coroutines.CancellationException) throw e; false }
+        if (fast || remuxToMp4(index, single, item.id, segs.size)) {
             folder.deleteRecursively()
             return Result(single, "mp4")
         }
         single.delete()
         return Result(index, "m3u8", folder)
+    }
+
+    /**
+     * Une los trozos en un MP4 copiando las muestras tal cual (MediaExtractor → MediaMuxer). Es una copia de datos:
+     * cuesta lo que tarda en leerse y escribirse el fichero, no recodifica nada.
+     */
+    private suspend fun remuxFast(
+        count: Int, segFile: (Int) -> File, init: File?, durations: List<Double>, out: File, id: String,
+    ): Boolean {
+        out.delete()
+        var muxer: android.media.MediaMuxer? = null
+        var started = false
+        try {
+            muxer = android.media.MediaMuxer(out.absolutePath, android.media.MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
+            val outTracks = HashMap<String, Int>() // "video"/"audio" -> pista del muxer
+            val buf = java.nio.ByteBuffer.allocate(4 * 1024 * 1024)
+            val info = android.media.MediaCodec.BufferInfo()
+            var offsetUs = 0L
+            val tmp = File(out.parentFile, "${id}.seg.tmp")
+            for (i in 0 until count) {
+                currentCoroutineContext().ensureActive()
+                var src = segFile(i)
+                if (init != null) { // fMP4: cada trozo necesita la cabecera (init) delante
+                    tmp.outputStream().use { o -> init.inputStream().use { it.copyTo(o) }; src.inputStream().use { it.copyTo(o) } }
+                    src = tmp
+                }
+                val ex = android.media.MediaExtractor()
+                try {
+                    ex.setDataSource(src.absolutePath)
+                    val map = HashMap<Int, String>() // pista del extractor -> "video"/"audio"
+                    for (t in 0 until ex.trackCount) {
+                        val f = ex.getTrackFormat(t)
+                        val kind = when {
+                            f.getString(android.media.MediaFormat.KEY_MIME)?.startsWith("video/") == true -> "video"
+                            f.getString(android.media.MediaFormat.KEY_MIME)?.startsWith("audio/") == true -> "audio"
+                            else -> continue
+                        }
+                        if (kind in map.values) continue
+                        map[t] = kind
+                        if (!started && kind !in outTracks) {
+                            if (kind == "video" && f.containsKey(android.media.MediaFormat.KEY_ROTATION)) {
+                                runCatching { muxer.setOrientationHint(f.getInteger(android.media.MediaFormat.KEY_ROTATION)) }
+                            }
+                            outTracks[kind] = muxer.addTrack(f)
+                        }
+                        ex.selectTrack(t)
+                    }
+                    if (map.isEmpty()) throw IOException("Trozo $i sin pistas")
+                    if (!started) { muxer.start(); started = true }
+                    val segStart = ex.sampleTime.takeIf { it >= 0 } ?: 0L
+                    var maxEnd = 0L
+                    while (true) {
+                        val t = ex.sampleTrackIndex
+                        if (t < 0) break
+                        val kind = map[t]
+                        val dst = kind?.let { outTracks[it] }
+                        buf.clear()
+                        val n = ex.readSampleData(buf, 0)
+                        if (n < 0) break
+                        if (dst != null) {
+                            val rel = (ex.sampleTime - segStart).coerceAtLeast(0L)
+                            info.set(0, n, offsetUs + rel, if (ex.sampleFlags and android.media.MediaExtractor.SAMPLE_FLAG_SYNC != 0) android.media.MediaCodec.BUFFER_FLAG_KEY_FRAME else 0)
+                            muxer.writeSampleData(dst, buf, info)
+                            if (rel > maxEnd) maxEnd = rel
+                        }
+                        ex.advance()
+                    }
+                    // El siguiente trozo empieza donde acaba este (duración de la lista, o la real si es mayor).
+                    offsetUs += maxOf((durations.getOrElse(i) { 0.0 } * 1_000_000).toLong(), maxEnd)
+                } finally {
+                    runCatching { ex.release() }
+                }
+                mutate(id) { it.copy(segmentsDone = i + 1) }
+            }
+            tmp.delete()
+            muxer.stop()
+            muxer.release(); muxer = null
+            return out.exists() && out.length() > 0
+        } catch (e: Exception) {
+            if (e is kotlinx.coroutines.CancellationException) throw e
+            return false
+        } finally {
+            runCatching { if (started) muxer?.stop() }
+            runCatching { muxer?.release() }
+            File(out.parentFile, "${id}.seg.tmp").delete()
+        }
     }
 
     private suspend fun remuxToMp4(playlist: File, out: File, id: String, totalSegs: Int): Boolean {

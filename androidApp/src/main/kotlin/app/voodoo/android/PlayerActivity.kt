@@ -208,14 +208,14 @@ private fun PlayerScreen(activity: FragmentActivity, player: ExoPlayer) {
                 update = { it.player = player },
             )
 
-            // Mitad izquierda: toque = pausa, doble = −X s, arrastre vertical = brillo.
-            // Mitad derecha: toque = pausa, doble = +X s.
+            // Tercio izquierdo: doble toque = −X s y arrastre vertical = brillo (un toque solo no hace nada).
+            // Tercio central: un toque = pausa / reproducir. Tercio derecho: doble toque = +X s.
             Row(Modifier.fillMaxSize()) {
                 Box(
                     Modifier.weight(1f).fillMaxHeight()
                         .pointerInput(seekMs) {
                             detectTapGestures(
-                                onTap = { if (player.isPlaying) player.pause() else player.play(); poke() },
+                                onTap = { poke() },
                                 onDoubleTap = { skip(-seekMs) },
                             )
                         }
@@ -230,9 +230,15 @@ private fun PlayerScreen(activity: FragmentActivity, player: ExoPlayer) {
                 )
                 Box(
                     Modifier.weight(1f).fillMaxHeight()
+                        .pointerInput(Unit) {
+                            detectTapGestures(onTap = { if (player.isPlaying) player.pause() else player.play(); poke() })
+                        }
+                )
+                Box(
+                    Modifier.weight(1f).fillMaxHeight()
                         .pointerInput(seekMs) {
                             detectTapGestures(
-                                onTap = { if (player.isPlaying) player.pause() else player.play(); poke() },
+                                onTap = { poke() },
                                 onDoubleTap = { skip(seekMs) },
                             )
                         }
@@ -248,13 +254,13 @@ private fun PlayerScreen(activity: FragmentActivity, player: ExoPlayer) {
                     onRelease = { vrView = null },
                 )
             }
-            // En VR: toque = pausa, doble toque izq/der = saltar, arrastrar = mirar alrededor.
+            // En VR: toque en el centro = pausa, doble toque en los lados = saltar, arrastrar = mirar alrededor.
             Box(
                 Modifier.fillMaxSize()
                     .pointerInput(seekMs) {
                         detectTapGestures(
-                            onTap = { if (player.isPlaying) player.pause() else player.play(); poke() },
-                            onDoubleTap = { o -> skip(if (o.x > size.width / 2) seekMs else -seekMs) },
+                            onTap = { o -> if (o.x > size.width / 3 && o.x < size.width * 2 / 3) { if (player.isPlaying) player.pause() else player.play() }; poke() },
+                            onDoubleTap = { o -> if (o.x >= size.width * 2 / 3) skip(seekMs) else if (o.x <= size.width / 3) skip(-seekMs) },
                         )
                     }
                     .pointerInput(Unit) {
