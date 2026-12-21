@@ -299,6 +299,7 @@ class BrowserState(private val activity: Activity, private val manager: BrowserM
         }
         hasPage = true
         webView.loadUrl(target)
+        webView.requestFocus() // el teclado y los toques pasan a la web, no se quedan en la barra de dirección
     }
 
     fun goHome() {

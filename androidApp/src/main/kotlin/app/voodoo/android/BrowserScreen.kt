@@ -25,6 +25,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.input.ImeAction
@@ -88,7 +90,7 @@ fun BrowserScreen(manager: BrowserManager, platform: VooDooPlatform, onOpenDownl
                         )
                     }
                 } else StartPage(state, platform)
-                if (q != null) Suggestions(q, state.url) { target -> focus.clearFocus(); state.go(target) }
+                if (q != null) Suggestions(q, state.url, onDismiss = { focus.clearFocus() }) { target -> focus.clearFocus(); state.go(target) }
             }
         }
 
@@ -320,12 +322,16 @@ private fun UrlBar(
 }
 
 @Composable
-private fun Suggestions(query: String, currentUrl: String, onPick: (String) -> Unit) {
+private fun Suggestions(query: String, currentUrl: String, onDismiss: () -> Unit = {}, onPick: (String) -> Unit) {
     val history = Graph.history
     val all by history.entries.collectAsState()
     val typing = query.isNotBlank() && query != currentUrl
     val list = remember(query, all) { if (typing) history.suggest(query, 8) else history.recent(8) }
-    LazyColumn(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
+    // Tocar fuera de las sugerencias las cierra; y los toques no "atraviesan" el panel hasta la web de debajo.
+    LazyColumn(
+        Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)
+            .pointerInput(Unit) { detectTapGestures(onTap = { onDismiss() }) }
+    ) {
         if (typing) item("go") {
             Row(Modifier.fillMaxWidth().clickable { onPick(query) }.padding(horizontal = 20.dp, vertical = 14.dp), verticalAlignment = Alignment.CenterVertically) {
                 Icon(Icons.Default.Search, null, tint = MaterialTheme.colorScheme.primary)

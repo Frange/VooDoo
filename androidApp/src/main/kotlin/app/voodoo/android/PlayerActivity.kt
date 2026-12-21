@@ -231,7 +231,7 @@ private fun PlayerScreen(activity: FragmentActivity, player: ExoPlayer) {
                 Box(
                     Modifier.weight(1f).fillMaxHeight()
                         .pointerInput(Unit) {
-                            detectTapGestures(onTap = { if (player.isPlaying) player.pause() else player.play(); poke() })
+                            detectTapGestures(onTap = { if (player.playWhenReady) player.pause() else player.play(); poke() })
                         }
                 )
                 Box(
@@ -259,7 +259,7 @@ private fun PlayerScreen(activity: FragmentActivity, player: ExoPlayer) {
                 Modifier.fillMaxSize()
                     .pointerInput(seekMs) {
                         detectTapGestures(
-                            onTap = { o -> if (o.x > size.width / 3 && o.x < size.width * 2 / 3) { if (player.isPlaying) player.pause() else player.play() }; poke() },
+                            onTap = { o -> if (o.x > size.width / 3 && o.x < size.width * 2 / 3) { if (player.playWhenReady) player.pause() else player.play() }; poke() },
                             onDoubleTap = { o -> if (o.x >= size.width * 2 / 3) skip(seekMs) else if (o.x <= size.width / 3) skip(-seekMs) },
                         )
                     }
