@@ -82,6 +82,7 @@ class MainActivity : FragmentActivity() {
             Graph.updater.resumeIfPermitted()
             Graph.updater.checkAndApply()
         }
+        lifecycleScope.launch { runCatching { kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { Graph.engine.migrateFolderToVdo() } } }
         // La lista de bloqueo se renueva sola cada semana (y se descarga la primera vez que hay conexión).
         lifecycleScope.launch { if (Graph.settings.flow.value.blockAds) runCatching { Graph.blocker.refreshIfStale() } }
         browser.onStart(); Graph.engine.clearCompletedNotice()

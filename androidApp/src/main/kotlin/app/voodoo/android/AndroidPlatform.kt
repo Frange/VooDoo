@@ -148,7 +148,7 @@ class AndroidPlatform(private val ctx: Context) : VooDooPlatform {
                 Graph.settings.update { it.copy(exportTreeUri = uri) }
                 // Si en esa carpeta ya hay vídeos de VooDoo (p. ej. tras reinstalar), reaparecen en el Reproductor.
                 scope.launch {
-                    val n = withContext(Dispatchers.IO) { Graph.engine.adoptFromFolder() }
+                    val n = withContext(Dispatchers.IO) { Graph.engine.adoptFromFolder().also { Graph.engine.migrateFolderToVdo() } }
                     toast(if (n > 0) "Recuperados $n vídeos de la carpeta" else "Carpeta lista: los vídeos nuevos se guardarán allí")
                 }
             }

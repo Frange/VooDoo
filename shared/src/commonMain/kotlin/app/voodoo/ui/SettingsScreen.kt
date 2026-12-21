@@ -179,8 +179,8 @@ fun SettingsScreen(platform: VooDooPlatform) {
                 item {
                     Text(
                         "Por defecto los vídeos están en una carpeta privada que Android BORRA al desinstalar VooDoo. " +
-                            "Si eliges una carpeta aquí, los vídeos se guardan directamente en ella, en una subcarpeta oculta (.voodoo) " +
-                            "que la galería no muestra, y sobreviven a desinstalar la app. Al reinstalar, vuelve a elegir la misma carpeta y reaparecen.",
+                            "Si eliges una carpeta aquí, los vídeos se guardan directamente en ella, en una subcarpeta oculta (.voodoo) y con la extensión .vdo " +
+                            "(para Android no son vídeos: la galería y otras apps no los ven), y sobreviven a desinstalar la app. Al reinstalar, vuelve a elegir la misma carpeta y reaparecen.",
                         style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                     Spacer(Modifier.height(6.dp))

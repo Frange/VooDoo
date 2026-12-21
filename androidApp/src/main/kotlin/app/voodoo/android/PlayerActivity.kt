@@ -74,7 +74,7 @@ object PlayerHolder {
         p.setSeekParameters(SeekParameters.CLOSEST_SYNC)
         p.setMediaItem(
             if (file.endsWith(".m3u8")) MediaItem.Builder().setUri(Uri.fromFile(File(file))).setMimeType(androidx.media3.common.MimeTypes.APPLICATION_M3U8).build()
-            else if (Exporter.isDocUri(file)) MediaItem.fromUri(Uri.parse(file))
+            else if (Exporter.isDocUri(file)) MediaItem.Builder().setUri(Uri.parse(file)).setMimeType(androidx.media3.common.MimeTypes.VIDEO_MP4).build() // .vdo = MP4
             else MediaItem.fromUri(Uri.fromFile(File(file)))
         )
         p.prepare()

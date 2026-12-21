@@ -637,6 +637,16 @@ class DownloadEngine(
         return Triple(ok, failed, skipped)
     }
 
+    /** Pasa a .vdo los vídeos de la carpeta permanente que se guardaron como .mp4 (versiones anteriores). */
+    fun migrateFolderToVdo() {
+        if (settings.flow.value.exportTreeUri.isBlank()) return
+        var changed = false
+        _items.value.filter { Exporter.isDocUri(it.filePath) && it.filePath!!.let { p -> Exporter.isLegacyName(ctx, p) } }.forEach { it ->
+            Exporter.renameToVdo(ctx, it.filePath!!)?.let { newUri -> if (newUri != it.filePath) { mutate(it.id) { x -> x.copy(filePath = newUri) }; changed = true } }
+        }
+        if (changed) persist()
+    }
+
     /** Añade a la lista los vídeos que ya hay en la carpeta permanente (p. ej. tras reinstalar la app). Devuelve cuántos. */
     fun adoptFromFolder(): Int {
         val tree = settings.flow.value.exportTreeUri

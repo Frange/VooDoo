@@ -8,8 +8,8 @@ plugins {
     alias(libs.plugins.kotlinSerialization)
 }
 
-val appVersionName = (findProperty("versionName") as String?) ?: "0.6.0"
-val appVersionCode = ((findProperty("versionCode") as String?) ?: "17").toInt()
+val appVersionName = (findProperty("versionName") as String?) ?: "0.6.1"
+val appVersionCode = ((findProperty("versionCode") as String?) ?: "18").toInt()
 
 android {
     namespace = "app.voodoo.android"

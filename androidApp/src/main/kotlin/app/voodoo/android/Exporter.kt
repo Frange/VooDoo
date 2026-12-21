@@ -8,10 +8,15 @@ import java.io.IOException
 
 /**
  * Carpeta permanente elegida por el usuario (Storage Access Framework): sobrevive a desinstalar la app.
- * Los vídeos van a una subcarpeta ".voodoo" (oculta en los gestores de ficheros) con un .nomedia (la galería no la indexa).
+ * Los vídeos van a una subcarpeta ".voodoo" (oculta en los gestores de ficheros) con un .nomedia (la galería no la indexa)
+ * y con la extensión propia ".vdo" (para Android no es un vídeo: ninguna otra app lo ofrece ni lo cataloga).
+ * Por dentro siguen siendo MP4 normales; VooDoo los reproduce indicando ese formato.
  */
 object Exporter {
     const val SUBDIR = ".voodoo"
+    const val EXT = "vdo"
+
+    private fun vdoName(name: String) = name.substringBeforeLast('.', name) + "." + EXT
 
     fun label(ctx: Context, uri: String): String =
         runCatching { DocumentFile.fromTreeUri(ctx, Uri.parse(uri))?.name }.getOrNull() ?: "(carpeta no disponible)"
@@ -30,14 +35,16 @@ object Exporter {
     /** Copia [file] a la carpeta oculta y verifica el tamaño. Devuelve la dirección (content://) del fichero creado. */
     fun copy(ctx: Context, treeUri: String, file: File, displayName: String): String {
         val dir = hiddenDir(ctx, treeUri)
-        var name = displayName
+        val wanted = vdoName(displayName)
+        var name = wanted
         var n = 2
         while (dir.findFile(name) != null) { // no se pisa nada
-            val dot = displayName.lastIndexOf('.')
-            name = if (dot > 0) displayName.substring(0, dot) + " ($n)" + displayName.substring(dot) else "$displayName ($n)"
+            name = wanted.substringBeforeLast('.') + " ($n)." + EXT
             n++
         }
-        val out = dir.createFile("video/mp4", name) ?: throw IOException("No se pudo crear el fichero")
+        // "octet-stream": así el sistema respeta el nombre tal cual (con un tipo de vídeo añadiría ".mp4").
+        val out = dir.createFile("application/octet-stream", name) ?: throw IOException("No se pudo crear el fichero")
+        if (out.name?.endsWith(".$EXT") != true) { runCatching { out.delete() }; throw IOException("El sistema cambió el nombre del fichero") }
         try {
             ctx.contentResolver.openOutputStream(out.uri, "w")!!.use { o -> file.inputStream().use { it.copyTo(o, 512 * 1024) } }
             if (out.length() != file.length()) throw IOException("La copia no coincide en tamaño")
@@ -61,7 +68,18 @@ object Exporter {
     fun list(ctx: Context, treeUri: String): List<Triple<String, String, Long>> = runCatching {
         val root = DocumentFile.fromTreeUri(ctx, Uri.parse(treeUri)) ?: return@runCatching emptyList()
         val dir = root.findFile(SUBDIR) ?: return@runCatching emptyList()
-        dir.listFiles().filter { it.isFile && (it.type?.startsWith("video/") == true || it.name?.endsWith(".mp4", true) == true) }
+        dir.listFiles().filter { it.isFile && (it.name?.endsWith(".$EXT", true) == true || it.type?.startsWith("video/") == true || it.name?.endsWith(".mp4", true) == true) }
             .map { Triple(it.uri.toString(), it.name ?: "video.mp4", it.length()) }
     }.getOrDefault(emptyList())
+
+    /** ¿Es un vídeo de la carpeta guardado con el nombre antiguo (.mp4)? */
+    fun isLegacyName(ctx: Context, uri: String): Boolean =
+        runCatching { DocumentFile.fromSingleUri(ctx, Uri.parse(uri))?.name?.endsWith(".mp4", true) == true }.getOrDefault(false)
+
+    /** Renombra un vídeo antiguo (.mp4) de la carpeta a .vdo. Devuelve su nueva dirección, o null si no se pudo. */
+    fun renameToVdo(ctx: Context, uri: String): String? = runCatching {
+        val name = DocumentFile.fromSingleUri(ctx, Uri.parse(uri))?.name ?: return@runCatching null
+        if (name.endsWith(".$EXT", true)) return@runCatching uri
+        android.provider.DocumentsContract.renameDocument(ctx.contentResolver, Uri.parse(uri), vdoName(name))?.toString()
+    }.onFailure { android.util.Log.e("VooDoo", "no se pudo renombrar a .vdo", it) }.getOrNull()
 }
