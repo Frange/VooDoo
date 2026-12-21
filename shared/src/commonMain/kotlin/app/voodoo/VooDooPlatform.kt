@@ -34,6 +34,15 @@ interface VooDooPlatform {
     fun downloadUpdate()
     fun installUpdate()
 
+    // ---- grupos del Reproductor ----
+    val groups: StateFlow<List<VideoGroup>>
+    fun createGroup(name: String): String
+    fun renameGroup(id: String, name: String)
+    /** Borra el grupo. Con [deleteVideos] también borra los vídeos de dentro; si no, vuelven a la lista general. */
+    fun deleteGroup(id: String, deleteVideos: Boolean)
+    /** Mueve vídeos a un grupo (null = sacarlos de cualquier grupo). */
+    fun moveToGroup(itemIds: Set<String>, groupId: String?)
+
     fun refreshBlocklist()
     // ---- importar vídeos de la galería (mover a la carpeta oculta de VooDoo) ----
     val importState: StateFlow<ImportState>

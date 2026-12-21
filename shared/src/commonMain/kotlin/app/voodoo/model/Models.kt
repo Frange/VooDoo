@@ -53,6 +53,8 @@ data class DownloadItem(
     val filePath: String? = null,
     val error: String? = null,
     val createdAt: Long = 0,
+    /** Grupo del Reproductor al que pertenece (null = sin grupo). */
+    val groupId: String? = null,
 ) {
     /** 0..1, o -1 si no se puede calcular. */
     val progress: Float
@@ -101,6 +103,10 @@ data class AppSettings(
     /** Sitios donde se pausa TODA la protección (anuncios, pop-ups, redirecciones, ocultar elementos). */
     val unprotectedSites: List<String> = emptyList(),
 )
+
+/** Carpeta del Reproductor para agrupar vídeos. */
+@Serializable
+data class VideoGroup(val id: String, val name: String, val createdAt: Long = 0)
 
 /** Miniatura y duración de un vídeo ya descargado. */
 class VideoInfo(val thumbnail: androidx.compose.ui.graphics.ImageBitmap?, val durationMs: Long)

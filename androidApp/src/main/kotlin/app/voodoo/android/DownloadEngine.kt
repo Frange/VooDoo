@@ -125,6 +125,12 @@ class DownloadEngine(
 
     fun delete(id: String) = cancel(id)
 
+    /** Mueve vídeos a un grupo del Reproductor (null = sin grupo). */
+    fun setGroup(ids: Set<String>, groupId: String?) {
+        _items.update { l -> l.map { if (it.id in ids) it.copy(groupId = groupId) else it } }
+        persist()
+    }
+
     /** Registra un vídeo que ya está en la carpeta de VooDoo (importado de la galería). */
     fun addLocal(file: File, title: String) {
         val item = DownloadItem(
@@ -680,40 +686,27 @@ class DownloadEngine(
 
     private fun ensureChannels() {
         val nm = ctx.getSystemService(NotificationManager::class.java)
-        nm.createNotificationChannel(NotificationChannel(CH_PROGRESS, "Descargas en curso", NotificationManager.IMPORTANCE_LOW))
-        nm.createNotificationChannel(NotificationChannel(CH_DONE, "Descargas completadas", NotificationManager.IMPORTANCE_DEFAULT))
+        // Canales antiguos (con sonido/icono visible y el de "completadas"): se eliminan.
+        runCatching { nm.deleteNotificationChannel("progress"); nm.deleteNotificationChannel(CH_DONE) }
+        // IMPORTANCE_MIN: sin icono en la barra de estado, sin sonido ni vibración, y colapsada al final de la lista.
+        nm.createNotificationChannel(
+            NotificationChannel(CH_PROGRESS, "Servicio en segundo plano", NotificationManager.IMPORTANCE_MIN).apply {
+                setShowBadge(false)
+                lockscreenVisibility = android.app.Notification.VISIBILITY_SECRET
+                description = "Necesaria para que Android deje terminar las descargas con la app cerrada."
+            }
+        )
     }
 
-    private val completedUnseen = java.util.concurrent.atomic.AtomicInteger()
-
-    /** Al abrir la app se limpian el contador y la notificación de completadas. */
+    /** Ya no hay aviso de "vídeo descargado": a propósito, la app no avisa de nada. */
     fun clearCompletedNotice() {
-        completedUnseen.set(0)
         NotificationManagerCompat.from(ctx).cancel(NOTIF_DONE)
     }
 
-    /** Notificación genérica ("2 vídeos descargados"): nunca revela qué se ha descargado. */
-    private fun notifyDone() {
-        // Si la app está a la vista no hace falta avisar.
-        if (androidx.lifecycle.ProcessLifecycleOwner.get().lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.STARTED)) return
-        if (ContextCompat.checkSelfPermission(ctx, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) return
-        val open = PendingIntent.getActivity(
-            ctx, 0, Intent(ctx, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP),
-            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
-        )
-        val n = NotificationCompat.Builder(ctx, CH_DONE)
-            .setSmallIcon(R.drawable.ic_stat_voodoo)
-            .setContentTitle("VooDoo")
-            .setContentText(completedUnseen.incrementAndGet().let { if (it == 1) "1 vídeo descargado" else "$it vídeos descargados" })
-            .setContentIntent(open)
-            .setAutoCancel(true)
-            .setVisibility(NotificationCompat.VISIBILITY_SECRET)
-            .build()
-        NotificationManagerCompat.from(ctx).notify(NOTIF_DONE, n)
-    }
+    private fun notifyDone() { /* sin notificación */ }
 
     companion object {
-        const val CH_PROGRESS = "progress"
+        const val CH_PROGRESS = "progress_min"
         const val CH_DONE = "done"
         private const val NOTIF_DONE = 2
         private const val PARALLEL_SEGMENTS = 6

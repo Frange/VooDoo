@@ -49,16 +49,17 @@ class DownloadService : Service() {
             this, 0, Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
         )
-        val known = active.filter { it.progress >= 0 }
-        val avg = if (known.isEmpty()) -1 else (known.map { it.progress }.average() * 100).toInt()
         return NotificationCompat.Builder(this, DownloadEngine.CH_PROGRESS)
             .setSmallIcon(android.R.drawable.stat_sys_download)
             .setContentTitle("VooDoo")
-            .setContentText(if (active.size == 1) "1 descarga en curso" else "${active.size} descargas en curso")
-            .setProgress(100, avg.coerceAtLeast(0), avg < 0)
+            .setContentText("En segundo plano")
             .setOngoing(true)
             .setOnlyAlertOnce(true)
             .setVisibility(NotificationCompat.VISIBILITY_SECRET)
+            .setPriority(NotificationCompat.PRIORITY_MIN)
+            .setSilent(true)
+            .setShowWhen(false)
+            .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_DEFERRED)
             .setContentIntent(open)
             .build()
     }

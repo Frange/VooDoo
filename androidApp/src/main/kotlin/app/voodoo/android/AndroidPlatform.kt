@@ -126,6 +126,17 @@ class AndroidPlatform(private val ctx: Context) : VooDooPlatform {
     override fun downloadUpdate() { scope.launch { Graph.updater.download() } }
     override fun installUpdate() = Graph.updater.install()
 
+    // ---------- grupos del Reproductor ----------
+    override val groups get() = Graph.groups.groups
+    override fun createGroup(name: String) = Graph.groups.create(name)
+    override fun renameGroup(id: String, name: String) = Graph.groups.rename(id, name)
+    override fun deleteGroup(id: String, deleteVideos: Boolean) {
+        val inside = Graph.engine.items.value.filter { it.groupId == id }.map { it.id }
+        if (deleteVideos) inside.forEach { Graph.engine.delete(it) } else Graph.engine.setGroup(inside.toSet(), null)
+        Graph.groups.remove(id)
+    }
+    override fun moveToGroup(itemIds: Set<String>, groupId: String?) = Graph.engine.setGroup(itemIds, groupId)
+
     override fun refreshBlocklist() { scope.launch { Graph.blocker.refreshRemote() } }
 
     // ---------- copia de vídeos a una carpeta elegida ----------

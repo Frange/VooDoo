@@ -46,7 +46,8 @@ class MainActivity : FragmentActivity() {
         )
         if (BuildConfig.DEBUG) android.webkit.WebView.setWebContentsDebuggingEnabled(true) // solo en la versión de pruebas
         browser = BrowserManager(this)
-        notifPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
+        // A propósito NO se pide permiso de notificaciones: sin él, Android 13+ no muestra la de descargas (el servicio sigue
+        // funcionando; solo aparece en el "Administrador de tareas" del sistema).
         bindSecureFlag(this)
         GalleryBridge.requestPermission = { cb ->
             galleryCb = cb
