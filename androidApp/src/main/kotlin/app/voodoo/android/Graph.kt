@@ -16,6 +16,8 @@ object Graph {
         private set
     lateinit var history: HistoryStore
         private set
+    lateinit var favorites: FavoritesStore
+        private set
     lateinit var engine: DownloadEngine
         private set
     lateinit var updater: Updater
@@ -38,6 +40,7 @@ object Graph {
         secrets = SecretStore(app)
         blocker = AdBlocker(app, http)
         history = HistoryStore(app)
+        favorites = FavoritesStore(app)
         engine = DownloadEngine(app, http, settings)
         updater = Updater(app, http, settings, secrets)
         platform = AndroidPlatform(app)

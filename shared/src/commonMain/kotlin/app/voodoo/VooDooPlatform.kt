@@ -42,6 +42,11 @@ interface VooDooPlatform {
     fun importFromGallery(videos: List<GalleryVideo>)
     fun resetImport()
 
+    // ---- copia de seguridad de vídeos en una carpeta elegida por el usuario ----
+    fun pickExportFolder()
+    fun exportFolderLabel(uri: String): String
+    fun exportToFolder(items: List<DownloadItem>)
+
     fun clearBrowsingData()
     fun clearHistory()
 }

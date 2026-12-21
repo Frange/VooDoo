@@ -55,6 +55,10 @@ class BrowserState(private val activity: Activity, private val manager: BrowserM
     var blockedCount by mutableIntStateOf(0)
     var picking by mutableStateOf(false)
     var pickCount by mutableIntStateOf(0)
+    /** true = el elemento se oculta en toda la web (lo parecido); false = solo ese elemento exacto. */
+    var pickSite by mutableStateOf(true)
+    /** Cuántos elementos de esta página se ocultarían con el alcance elegido. */
+    var pickMatches by mutableIntStateOf(0)
     var previewing by mutableStateOf(false)
 
     var linkMenu by mutableStateOf<String?>(null)
@@ -68,6 +72,22 @@ class BrowserState(private val activity: Activity, private val manager: BrowserM
         }
     }
     var opener: BrowserState? = null
+
+    /** Pestaña recuperada al abrir la app: no se carga hasta que se muestra (para no cargar 12 webs a la vez). */
+    private var pendingUrl: String? = null
+
+    fun restore(savedUrl: String, titleHint: String = "") {
+        hasPage = true
+        url = savedUrl
+        title = titleHint
+        pendingUrl = savedUrl
+    }
+
+    fun loadPending() {
+        val u = pendingUrl ?: return
+        pendingUrl = null
+        webView.loadUrl(u)
+    }
 
     // ---- ventanas emergentes: permiso de una sola vez ----
     @Volatile private var allowUntil = 0L
@@ -221,6 +241,8 @@ class BrowserState(private val activity: Activity, private val manager: BrowserM
         previewing = false
         picking = true
         webView.evaluateJavascript(Js.PICKER, null)
+        pickMatches = 0
+        webView.evaluateJavascript("window.__vooPickScope && window.__vooPickScope($pickSite)", null)
         emit(BrowserEvent("Toca los bloques que quieras ocultar"))
     }
 
@@ -231,11 +253,20 @@ class BrowserState(private val activity: Activity, private val manager: BrowserM
 
     /** Sube del último bloque tocado a su contenedor padre (para quitar la fila/sección entera). */
     fun pickParent() {
-        webView.evaluateJavascript("window.__vooPickUp ? window.__vooPickUp() : 0") { r -> r?.toIntOrNull()?.let { pickCount = it } }
+        webView.evaluateJavascript("window.__vooPickUp ? window.__vooPickUp() : 0") { r -> r?.toIntOrNull()?.let { pickCount = it }; refreshPickMatches() }
     }
 
     fun pickChild() {
-        webView.evaluateJavascript("window.__vooPickDown ? window.__vooPickDown() : 0") { r -> r?.toIntOrNull()?.let { pickCount = it } }
+        webView.evaluateJavascript("window.__vooPickDown ? window.__vooPickDown() : 0") { r -> r?.toIntOrNull()?.let { pickCount = it }; refreshPickMatches() }
+    }
+
+    fun setPickScope(site: Boolean) {
+        pickSite = site
+        webView.evaluateJavascript("window.__vooPickScope ? window.__vooPickScope($site) : 0") { r -> r?.toIntOrNull()?.let { pickMatches = it } }
+    }
+
+    fun refreshPickMatches() {
+        webView.evaluateJavascript("window.__vooPickCount ? window.__vooPickCount() : 0") { r -> r?.toIntOrNull()?.let { pickMatches = it } }
     }
 
     fun cancelPicking() {
@@ -305,11 +336,13 @@ class BrowserState(private val activity: Activity, private val manager: BrowserM
     fun goHome() {
         webView.stopLoading()
         hasPage = false
+        pendingUrl = null
         url = ""
         title = ""
         loading = false
         sniffer.reset("")
         updateNav()
+        manager.saveTabs()
     }
 
     fun reloadOrStop() { if (loading) webView.stopLoading() else webView.reload() }
@@ -332,7 +365,7 @@ class BrowserState(private val activity: Activity, private val manager: BrowserM
     }
 
     fun onPause() = webView.onPause()
-    fun onResume() = webView.onResume()
+    fun onResume() { webView.onResume(); loadPending() }
     fun destroy() { scope.coroutineContext[kotlinx.coroutines.Job]?.cancel(); webView.destroy() }
 
     private fun updateNav() {
@@ -362,7 +395,7 @@ class BrowserState(private val activity: Activity, private val manager: BrowserM
 
         @JavascriptInterface
         fun picked(count: Int) {
-            main.post { if (picking) pickCount = count }
+            main.post { if (picking) { pickCount = count; refreshPickMatches() } }
         }
 
         @JavascriptInterface
@@ -396,7 +429,9 @@ class BrowserState(private val activity: Activity, private val manager: BrowserM
                 return empty
             }
             sniffer.maybeOfferByUrl(u.toString())
-            if (cfg.blockAds && !unprotected() && blocker.isBlocked(u.host)) {
+            val adByPath = cfg.blockAds && !request.isForMainFrame && !unprotected() &&
+                BlockRules.thirdPartyAdPath(Uri.parse(url).host, u.host, u.path)
+            if (cfg.blockAds && !unprotected() && (adByPath || blocker.isBlocked(u.host))) {
                 countBlocked()
                 diag("BLOQUEADO  ${u.host}${u.path.orEmpty().take(60)}")
                 // Scripts: respuesta vacía válida (se dispara onload, no onerror) para no romper el código de la web.
@@ -450,6 +485,7 @@ class BrowserState(private val activity: Activity, private val manager: BrowserM
                 Graph.history.record(pageUrl, view.title.orEmpty())
             }
             updateNav()
+            manager.saveTabs()
             if (!docStart) view.evaluateJavascript(script(), null)
         }
 

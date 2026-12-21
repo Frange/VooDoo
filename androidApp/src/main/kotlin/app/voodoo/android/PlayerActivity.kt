@@ -42,6 +42,17 @@ import app.voodoo.ui.VooDooTheme
 import kotlinx.coroutines.delay
 import java.io.File
 
+/** Recuerda por dónde ibas en cada vídeo (se guarda en el almacenamiento privado de la app). */
+object PlaybackMemory {
+    private val prefs get() = Graph.app.getSharedPreferences("voodoo_playback", Context.MODE_PRIVATE)
+    fun get(path: String): Long = prefs.getLong(path, 0L)
+    fun save(path: String, posMs: Long, durMs: Long) {
+        // Al principio o casi al final no se recuerda: se empieza de cero.
+        if (posMs < 10_000 || (durMs > 0 && posMs > durMs - 15_000)) prefs.edit().remove(path).apply()
+        else prefs.edit().putLong(path, posMs).apply()
+    }
+}
+
 /** El reproductor vive fuera de la Activity: sigue sonando en segundo plano y al volver continúa. */
 object PlayerHolder {
     var player: ExoPlayer? = null
@@ -63,9 +74,12 @@ object PlayerHolder {
         p.setSeekParameters(SeekParameters.CLOSEST_SYNC)
         p.setMediaItem(
             if (file.endsWith(".m3u8")) MediaItem.Builder().setUri(Uri.fromFile(File(file))).setMimeType(androidx.media3.common.MimeTypes.APPLICATION_M3U8).build()
+            else if (Exporter.isDocUri(file)) MediaItem.fromUri(Uri.parse(file))
             else MediaItem.fromUri(Uri.fromFile(File(file)))
         )
         p.prepare()
+        val resumeAt = PlaybackMemory.get(file)
+        if (resumeAt > 0) p.seekTo(resumeAt)
         p.playWhenReady = true
         player = p
         path = file
@@ -73,7 +87,15 @@ object PlayerHolder {
         return p
     }
 
+    /** Guarda la posición actual (al pausar, al salir y cada pocos segundos mientras suena). */
+    fun remember() {
+        val p = player ?: return
+        val f = path ?: return
+        runCatching { PlaybackMemory.save(f, p.currentPosition, p.duration.takeIf { it > 0 } ?: 0L) }
+    }
+
     fun release(ctx: Context) {
+        remember()
         player?.release()
         player = null
         path = null
@@ -93,11 +115,12 @@ class PlayerActivity : FragmentActivity() {
         bindSecureFlag(this)
         volumeControlStream = AudioManager.STREAM_MUSIC // el volumen solo con los botones del móvil
         val path = intent.getStringExtra(EXTRA_PATH)
-        if (path == null || !File(path).exists()) {
+        val playable = path != null && (Exporter.isDocUri(path) || File(path).exists())
+        if (!playable) {
             // Reentrada desde la notificación: si ya hay reproducción, se reutiliza.
             if (PlayerHolder.player == null) { finish(); return }
         }
-        player = if (path != null && File(path).exists()) PlayerHolder.obtain(this, path) else PlayerHolder.player
+        player = if (playable) PlayerHolder.obtain(this, path!!) else PlayerHolder.player
         WindowInsetsControllerCompat(window, window.decorView).apply {
             systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
             hide(WindowInsetsCompat.Type.systemBars())
@@ -116,7 +139,7 @@ class PlayerActivity : FragmentActivity() {
 
     // Sin pantalla no se decodifica vídeo, pero el audio sigue.
     override fun onStart() { super.onStart(); videoTrack(true) }
-    override fun onStop() { videoTrack(false); super.onStop() }
+    override fun onStop() { PlayerHolder.remember(); videoTrack(false); super.onStop() }
 
     override fun onDestroy() {
         if (isFinishing) PlayerHolder.release(this)
@@ -174,9 +197,11 @@ private fun PlayerScreen(activity: FragmentActivity, player: ExoPlayer) {
         onDispose { player.removeListener(l) }
     }
     LaunchedEffect(player) {
+        var n = 0
         while (true) {
             pos = player.currentPosition
             dur = player.duration.takeIf { it != C.TIME_UNSET } ?: 0L
+            if (++n % 17 == 0 && player.isPlaying) PlayerHolder.remember() // cada ~5 s
             delay(300)
         }
     }
@@ -312,6 +337,21 @@ private fun PlayerScreen(activity: FragmentActivity, player: ExoPlayer) {
                             androidx.compose.material3.DropdownMenuItem(
                                 text = { Text("Centrar vista") },
                                 onClick = { vrView?.recenter(); vrMenu = false; poke() },
+                            )
+                        }
+                    }
+                }
+                var speedMenu by remember { mutableStateOf(false) }
+                var speed by remember { mutableStateOf(player.playbackParameters.speed) }
+                Box {
+                    androidx.compose.material3.TextButton(onClick = { speedMenu = true; touch++ }) {
+                        Text("${if (speed == speed.toInt().toFloat()) speed.toInt().toString() else speed.toString()}x", color = androidx.compose.ui.graphics.Color.White)
+                    }
+                    androidx.compose.material3.DropdownMenu(expanded = speedMenu, onDismissRequest = { speedMenu = false }) {
+                        listOf(0.5f, 0.75f, 1f, 1.25f, 1.5f, 2f).forEach { v ->
+                            androidx.compose.material3.DropdownMenuItem(
+                                text = { Text((if (v == speed) "● " else "") + "${v}x") },
+                                onClick = { speed = v; player.setPlaybackSpeed(v); speedMenu = false; poke() },
                             )
                         }
                     }

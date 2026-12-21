@@ -8,8 +8,8 @@ plugins {
     alias(libs.plugins.kotlinSerialization)
 }
 
-val appVersionName = (findProperty("versionName") as String?) ?: "0.3.8"
-val appVersionCode = ((findProperty("versionCode") as String?) ?: "11").toInt()
+val appVersionName = (findProperty("versionName") as String?) ?: "0.4.0"
+val appVersionCode = ((findProperty("versionCode") as String?) ?: "13").toInt()
 
 android {
     namespace = "app.voodoo.android"
@@ -61,6 +61,7 @@ dependencies {
     implementation(libs.serialization.json)
     implementation(libs.okhttp)
     implementation(libs.androidx.core)
+    implementation(libs.androidx.documentfile)
     implementation(libs.androidx.activity.compose)
     implementation(libs.androidx.biometric)
     implementation(libs.androidx.fragment)

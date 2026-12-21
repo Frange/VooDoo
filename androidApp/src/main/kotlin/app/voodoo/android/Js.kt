@@ -9,6 +9,12 @@ object Js {
         "iframe[src*='doubleclick.net']", "iframe[src*='googlesyndication.com']",
         "iframe[src*='exoclick.com']", "iframe[src*='popads.net']",
         "a[href*='exoclick.com']", "a[href*='juicyads.com']",
+        "[data-ad-slot]", "[data-ad-client]", "[data-google-query-id]", "iframe[id^='google_ads_iframe']",
+        "[id^='dfp-ad']", "[id^='gpt-ad']", "[id^='ad-slot']", "[id^='adslot']",
+        "iframe[src*='adservice.google']", "iframe[src*='adnxs.com']", "iframe[src*='taboola.com']", "iframe[src*='outbrain.com']",
+        "iframe[src*='adsterra']", "iframe[src*='propellerads']", "iframe[src*='mgid.com']", "iframe[src*='criteo']",
+        "[class*='taboola']", "[class*='outbrain']", "[id*='taboola']", "[id*='outbrain']",
+        "a[href*='doubleclick.net/']", "a[href*='googleadservices.com']", "a[href*='adsterra']",
     ).joinToString(",")
 
     fun build(
@@ -240,6 +246,48 @@ object Js {
     }
     return parts.join(' > ') || tag;
   }
+  // Alcance "toda la web": identifica el elemento por lo que lo hace ser él mismo (la imagen, el enlace, el iframe) o,
+  // si no la tiene, por su clase estable, SIN posiciones ni ancestros. Así vale en cualquier página del sitio.
+  var scopeSite = true;
+  function pathOf(u){ try { var a = new URL(u, location.href); return a.pathname; } catch(e){ return ''; } }
+  function siteSel(el){
+    var tag = el.tagName.toLowerCase(), s, v;
+    if (tag === 'img' || tag === 'source' || tag === 'video' || tag === 'iframe') {
+      v = el.currentSrc || el.getAttribute('src') || el.getAttribute('data-src') || el.getAttribute('poster') || '';
+      var pth = pathOf(v);
+      if (pth && pth.length > 6) {
+        var attr = el.getAttribute('src') ? 'src' : (el.getAttribute('data-src') ? 'data-src' : 'poster');
+        s = tag + '[' + attr + '*="' + esc(pth) + '"]'; if (okSite(s, el)) return s;
+      }
+    }
+    if (tag === 'a' && el.getAttribute('href') && el.getAttribute('href') !== '#' && !/^javascript:/i.test(el.getAttribute('href'))) {
+      var hp = pathOf(el.getAttribute('href'));
+      if (hp && hp.length > 3) { s = 'a[href*="' + esc(hp) + '"]'; if (okSite(s, el)) return s; }
+    }
+    if (el.id && !/\d{4,}/.test(el.id)) { s = '#' + CSS.escape(el.id); if (okSite(s, el)) return s; }
+    var cls = [].filter.call(el.classList, stableClass).slice(0, 3);
+    if (cls.length) { s = tag + '.' + cls.map(CSS.escape).join('.'); if (okSite(s, el)) return s; }
+    var attrs = ['data-testid', 'data-test', 'data-qa', 'data-component', 'aria-label', 'role', 'name'];
+    for (var i = 0; i < attrs.length; i++) {
+      v = el.getAttribute(attrs[i]);
+      if (v && v.length < 60) { s = tag + '[' + attrs[i] + '="' + esc(v) + '"]'; if (okSite(s, el)) return s; }
+    }
+    if (tag.indexOf('-') > 0 && okSite(tag, el)) return tag; // elemento propio de la web (p. ej. ytm-xxx)
+    return cssPath(el); // sin nada estable: el selector preciso
+  }
+  // Válido si apunta a este elemento y no es disparatadamente amplio.
+  function okSite(s, el){
+    try { var l = document.querySelectorAll(s); return l.length >= 1 && l.length <= 60 && [].indexOf.call(l, el) >= 0; } catch(e){ return false; }
+  }
+  function chosen(el){ return scopeSite ? siteSel(el) : sel.get(el); }
+  function targets(){
+    var out = [];
+    sel.forEach(function(p, el){
+      if (!scopeSite) { out.push(el); return; }
+      try { [].forEach.call(document.querySelectorAll(siteSel(el)), function(x){ if (out.indexOf(x) < 0) out.push(x); }); } catch(e){ out.push(el); }
+    });
+    return out;
+  }
   function outline(el, on){
     if (on) { if (el.__vo === undefined) el.__vo = el.style.outline; el.style.outline = '3px solid #ff3b6b'; }
     else { el.style.outline = el.__vo || ''; el.__vo = undefined; }
@@ -300,8 +348,9 @@ object Js {
     previewing = on;
     if (on) {
       sel.forEach(function(s, el){ outline(el, false); });
-      sel.forEach(function(s, el){ hide(el); });
-      sel.forEach(function(s, el){ collapse(el.parentElement); });
+      var tg = targets();
+      tg.forEach(function(el){ hide(el); });
+      tg.forEach(function(el){ collapse(el.parentElement); });
     } else {
       for (var i = changed.length - 1; i >= 0; i--) {
         var c = changed[i];
@@ -311,7 +360,21 @@ object Js {
       sel.forEach(function(s, el){ outline(el, true); });
     }
   };
-  window.__vooPickCommit = function(){ var a = []; sel.forEach(function(s){ a.push(s); }); return JSON.stringify(a); };
+  window.__vooPickCommit = function(){
+    var a = [];
+    sel.forEach(function(p, el){ var c = chosen(el); if (a.indexOf(c) < 0) a.push(c); });
+    return JSON.stringify(a);
+  };
+  // Cambia el alcance (true = toda la web, false = solo este) y devuelve cuántos elementos se ocultarían.
+  window.__vooPickScope = function(site){
+    var was = previewing;
+    if (was) window.__vooPickPreview(false);
+    scopeSite = !!site;
+    var n = targets().length;
+    if (was) window.__vooPickPreview(true);
+    return n;
+  };
+  window.__vooPickCount = function(){ return targets().length; };
   window.__vooPickStop = function(keep){
     if (!keep && previewing) window.__vooPickPreview(false);
     if (!previewing) sel.forEach(function(s, el){ outline(el, false); });

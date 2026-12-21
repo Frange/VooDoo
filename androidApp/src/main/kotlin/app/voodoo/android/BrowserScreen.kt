@@ -294,6 +294,19 @@ private fun UrlBar(
                         onClick = { setMenu(false); state.toggleSitePopups() },
                     )
                 }
+                if (state.hasPage && state.url.startsWith("http")) {
+                    val favs by Graph.favorites.items.collectAsState()
+                    val isFav = favs.any { it.url.trimEnd('/') == state.url.substringBefore('#').trimEnd('/') }
+                    DropdownMenuItem(
+                        text = { Text(if (isFav) "Quitar de favoritos" else "Añadir a favoritos") },
+                        leadingIcon = { Icon(if (isFav) Icons.Default.Star else Icons.Default.StarBorder, null) },
+                        onClick = {
+                            setMenu(false)
+                            val added = Graph.favorites.toggle(state.url, state.title)
+                            manager.events.tryEmit(BrowserEvent(if (added) "Añadido a favoritos" else "Quitado de favoritos"))
+                        },
+                    )
+                }
                 if (state.hasPage) {
                     DropdownMenuItem(
                         text = { Text("Ocultar un elemento de esta web") },
@@ -327,6 +340,11 @@ private fun Suggestions(query: String, currentUrl: String, onDismiss: () -> Unit
     val all by history.entries.collectAsState()
     val typing = query.isNotBlank() && query != currentUrl
     val list = remember(query, all) { if (typing) history.suggest(query, 8) else history.recent(8) }
+    val favs by Graph.favorites.items.collectAsState()
+    val q = query.trim().lowercase()
+    val favMatches = remember(query, favs) {
+        if (!typing) favs else favs.filter { it.url.lowercase().contains(q) || it.title.lowercase().contains(q) }
+    }
     // Tocar fuera de las sugerencias las cierra; y los toques no "atraviesan" el panel hasta la web de debajo.
     LazyColumn(
         Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)
@@ -346,6 +364,32 @@ private fun Suggestions(query: String, currentUrl: String, onDismiss: () -> Unit
                 modifier = Modifier.padding(20.dp),
             )
         } else {
+            if (favMatches.isNotEmpty()) {
+                item("fh") { Text("Favoritos", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary, modifier = Modifier.padding(start = 20.dp, top = 12.dp, bottom = 4.dp)) }
+                items(favMatches.take(6), key = { "f" + it.url }) { f ->
+                    Row(Modifier.fillMaxWidth().clickable { onPick(f.url) }.padding(horizontal = 20.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Icon(Icons.Default.Star, null, tint = MaterialTheme.colorScheme.primary)
+                        Spacer(Modifier.width(16.dp))
+                        Column {
+                            Text(f.title.ifBlank { f.url }, maxLines = 1, style = MaterialTheme.typography.bodyLarge)
+                            Text(f.url.removePrefix("https://").removePrefix("http://"), maxLines = 1, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                    }
+                }
+            }
+            if (favMatches.isNotEmpty()) {
+                item("fh") { Text("Favoritos", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary, modifier = Modifier.padding(start = 20.dp, top = 12.dp, bottom = 4.dp)) }
+                items(favMatches.take(6), key = { "f" + it.url }) { f ->
+                    Row(Modifier.fillMaxWidth().clickable { onPick(f.url) }.padding(horizontal = 20.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Icon(Icons.Default.Star, null, tint = MaterialTheme.colorScheme.primary)
+                        Spacer(Modifier.width(16.dp))
+                        Column {
+                            Text(f.title.ifBlank { f.url }, maxLines = 1, style = MaterialTheme.typography.bodyLarge)
+                            Text(f.url.removePrefix("https://").removePrefix("http://"), maxLines = 1, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                    }
+                }
+            }
             if (!typing) item("h") { Text("Recientes", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary, modifier = Modifier.padding(start = 20.dp, top = 12.dp, bottom = 4.dp)) }
             items(list.size, key = { list[it].url }) { i ->
                 val e = list[i]
@@ -426,10 +470,17 @@ private fun PickBanner(state: BrowserState) {
                 when {
                     state.previewing -> "Así quedaría la página. ¿Guardar?"
                     state.pickCount == 0 -> "Toca los bloques que quieras ocultar (vuelve a tocar para quitar)"
-                    else -> "${state.pickCount} seleccionado${if (state.pickCount == 1) "" else "s"}. «Subir» amplía al contenedor padre del último tocado"
+                    else -> "${state.pickCount} seleccionado${if (state.pickCount == 1) "" else "s"}. «Toda la web» lo oculta en cualquier página del sitio; «Subir» amplía al contenedor padre"
                 },
                 style = MaterialTheme.typography.bodySmall,
             )
+            if (state.pickCount > 0) {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                    FilterChip(selected = !state.pickSite, onClick = { state.setPickScope(false) }, label = { Text("Solo este") })
+                    FilterChip(selected = state.pickSite, onClick = { state.setPickScope(true) }, label = { Text("Toda la web") })
+                    Text("→ ${state.pickMatches} aquí", style = MaterialTheme.typography.bodySmall)
+                }
+            }
             if (state.pickCount > 0 && !state.previewing) {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                     OutlinedButton(onClick = { state.pickParent() }) { Icon(Icons.Default.ArrowUpward, null, Modifier.size(18.dp)); Spacer(Modifier.width(4.dp)); Text("Subir (padre)") }
@@ -464,6 +515,26 @@ private fun StartPage(state: BrowserState, platform: VooDooPlatform) {
         )
         Spacer(Modifier.height(16.dp))
         AssistChip(onClick = {}, label = { Text("$size dominios bloqueados") }, leadingIcon = { Icon(Icons.Default.Shield, null, Modifier.size(18.dp)) })
+        val favs by Graph.favorites.items.collectAsState()
+        if (favs.isNotEmpty()) {
+            Spacer(Modifier.height(24.dp))
+            Text("Favoritos", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
+            Spacer(Modifier.height(8.dp))
+            @OptIn(ExperimentalLayoutApi::class)
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                favs.forEach { f ->
+                    InputChip(
+                        selected = false,
+                        onClick = { state.go(f.url) },
+                        label = { Text(f.title.ifBlank { f.url }.take(22), maxLines = 1) },
+                        leadingIcon = { Icon(Icons.Default.Star, null, Modifier.size(16.dp)) },
+                        trailingIcon = {
+                            Icon(Icons.Default.Close, "Quitar", Modifier.size(16.dp).clickable { Graph.favorites.remove(f.url) })
+                        },
+                    )
+                }
+            }
+        }
     }
 }
 

@@ -63,6 +63,7 @@ fun SettingsScreen(platform: VooDooPlatform) {
                     Label("Buscador")
                     Chips(SearchEngine.entries.map { it to it.label }, s.searchEngine) { v -> platform.updateSettings { it.copy(searchEngine = v) } }
                 }
+                item { SwitchRow("Recordar pestañas", "Al abrir la app vuelven las pestañas que tenías abiertas", s.restoreTabs) { v -> platform.updateSettings { it.copy(restoreTabs = v) } } }
                 item { SwitchRow("Bloquear anuncios y rastreadores", "$blocklist dominios en la lista", s.blockAds) { v -> platform.updateSettings { it.copy(blockAds = v) } } }
                 item { SwitchRow("Bloquear ventanas emergentes", "Pop-ups, pop-unders y diálogos JS molestos", s.blockPopups) { v -> platform.updateSettings { it.copy(blockPopups = v) } } }
                 item { SwitchRow("Bloquear redirecciones automáticas", "Saltos a otro sitio sin que toques nada", s.blockRedirects) { v -> platform.updateSettings { it.copy(blockRedirects = v) } } }
@@ -174,9 +175,31 @@ fun SettingsScreen(platform: VooDooPlatform) {
                     Chips(listOf(1 to "1", 2 to "2", 3 to "3", 4 to "4"), s.maxParallel) { v -> platform.updateSettings { it.copy(maxParallel = v) } }
                 }
                 item { SwitchRow("Solo con Wi-Fi", "No descarga con datos móviles", s.wifiOnly) { v -> platform.updateSettings { it.copy(wifiOnly = v) } } }
+                item { Section("Carpeta permanente de vídeos") }
+                item {
+                    Text(
+                        "Por defecto los vídeos están en una carpeta privada que Android BORRA al desinstalar VooDoo. " +
+                            "Si eliges una carpeta aquí, los vídeos se guardan directamente en ella, en una subcarpeta oculta (.voodoo) " +
+                            "que la galería no muestra, y sobreviven a desinstalar la app. Al reinstalar, vuelve a elegir la misma carpeta y reaparecen.",
+                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        if (s.exportTreeUri.isBlank()) "Carpeta: sin elegir (se guardan en la privada)" else "Carpeta: ${platform.exportFolderLabel(s.exportTreeUri)}",
+                        style = MaterialTheme.typography.bodyMedium,
+                    )
+                    OutlinedButton(onClick = { platform.pickExportFolder() }) { Text(if (s.exportTreeUri.isBlank()) "Elegir carpeta" else "Cambiar carpeta") }
+                }
+                item {
+                    Text(
+                        "Para pasar los que ya tienes: en Reproductor, mantén pulsado un vídeo, marca los que quieras y pulsa el icono de guardar. " +
+                            "Aviso: Android no permite impedir que alguien borre esa carpeta desde un gestor de ficheros; desde VooDoo solo se borran tras confirmar.",
+                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
                 item {
                     Text("Carpeta: ${platform.storagePath}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    Text("Incluye .nomedia: no aparecen en la galería. Se borran si desinstalas la app.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text("(Sin carpeta permanente) Incluye .nomedia: no aparecen en la galería. Se borran si desinstalas la app.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
 
             }

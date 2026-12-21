@@ -26,6 +26,16 @@ class MainActivity : FragmentActivity() {
         deleteCb?.invoke(r.resultCode == RESULT_OK); deleteCb = null
     }
 
+    private var folderCb: ((String?) -> Unit)? = null
+    private val folderPicker = registerForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
+        if (uri != null) runCatching {
+            contentResolver.takePersistableUriPermission(
+                uri, android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION or android.content.Intent.FLAG_GRANT_WRITE_URI_PERMISSION,
+            )
+        }
+        folderCb?.invoke(uri?.toString()); folderCb = null
+    }
+
     private val notifPermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) {}
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -44,6 +54,7 @@ class MainActivity : FragmentActivity() {
                 if (android.os.Build.VERSION.SDK_INT >= 33) Manifest.permission.READ_MEDIA_VIDEO else Manifest.permission.READ_EXTERNAL_STORAGE
             )
         }
+        ExportBridge.pickFolder = { cb -> folderCb = cb; folderPicker.launch(null) }
         GalleryBridge.requestDelete = { uris, cb ->
             runCatching {
                 deleteCb = cb
@@ -69,10 +80,12 @@ class MainActivity : FragmentActivity() {
         lifecycleScope.launch {
             if (Graph.settings.flow.value.updateRepo.isNotBlank()) Graph.updater.checkAndApply()
         }
+        // La lista de bloqueo se renueva sola cada semana (y se descarga la primera vez que hay conexión).
+        lifecycleScope.launch { if (Graph.settings.flow.value.blockAds) runCatching { Graph.blocker.refreshIfStale() } }
         browser.onStart(); Graph.engine.clearCompletedNotice()
     }
     override fun onStop() { browser.onStop(); super.onStop() }
-    override fun onDestroy() { GalleryBridge.requestPermission = null; GalleryBridge.requestDelete = null; browser.destroy(); BrowserHolder.current = null; super.onDestroy() }
+    override fun onDestroy() { GalleryBridge.requestPermission = null; GalleryBridge.requestDelete = null; ExportBridge.pickFolder = null; browser.destroy(); BrowserHolder.current = null; super.onDestroy() }
 }
 
 /** FLAG_SECURE según el ajuste: oculta la app en "recientes" y bloquea capturas. */

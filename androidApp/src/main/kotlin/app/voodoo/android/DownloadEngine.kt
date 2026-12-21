@@ -87,6 +87,10 @@ class DownloadEngine(
         pump()
     }
 
+    private class MuxSession(val ready: kotlinx.coroutines.flow.MutableStateFlow<Int>, val job: Deferred<Boolean>)
+    private val muxSessions = java.util.concurrent.ConcurrentHashMap<String, MuxSession>()
+    private val muxScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
     fun pause(id: String) {
         mutate(id) { if (it.status == DownloadStatus.COMPLETED) it else it.copy(status = DownloadStatus.PAUSED, speedBps = 0) }
         jobs[id]?.cancel()
@@ -104,11 +108,13 @@ class DownloadEngine(
     fun cancel(id: String) {
         val item = get(id)
         jobs[id]?.cancel()
+        muxSessions.remove(id)?.job?.cancel()
         _items.update { l -> l.filterNot { it.id == id } }
         File(dir, "$id.part").delete()
         File(dir, "$id.hls").deleteRecursively()
         File(dir, "$id.mp4.part").delete()
         if (item?.status == DownloadStatus.COMPLETED) item.filePath?.let { p ->
+            if (Exporter.isDocUri(p)) { Exporter.delete(ctx, p); return@let }
             val f = File(p)
             // Las descargas HLS son una carpeta (trozos + index.m3u8): se borra entera.
             if (f.name == "index.m3u8" && f.parentFile != dir) f.parentFile?.deleteRecursively() else f.delete()
@@ -127,6 +133,8 @@ class DownloadEngine(
         )
         _items.update { it + item }
         persist()
+        // Con carpeta permanente elegida, lo importado de la galería también se guarda allí.
+        if (settings.flow.value.exportTreeUri.isNotBlank()) moveToFolder(listOf(item))
     }
 
     // ---------- Planificador ----------
@@ -255,23 +263,27 @@ class DownloadEngine(
 
         // El MP4 final se va montando MIENTRAS se descarga: un proceso paralelo añade cada trozo en cuanto está en
         // disco. Al bajar el último trozo el fichero está casi terminado (sin espera larga de "Procesando").
-        // Si se pausa o se cierra la app, al reanudar se vuelve a montar desde los trozos ya guardados (es rápido).
+        // Ese proceso NO muere al pausar: sigue añadiendo lo ya descargado y espera. Al reanudar se reutiliza donde
+        // se quedó. (Solo si se cierra la app del todo hay que rehacer la unión desde los trozos guardados.)
         val single = File(dir, "${item.id}.mp4.part")
-        val ready = kotlinx.coroutines.flow.MutableStateFlow(done)
-        val muxScope = CoroutineScope(currentCoroutineContext() + kotlinx.coroutines.Job(currentCoroutineContext()[kotlinx.coroutines.Job]))
-        val mux = muxScope.async(Dispatchers.IO) {
-            try {
-                remuxFast(
-                    segs.size, { segFile(it) }, initFile.takeIf { media.initUrl != null }, segs.map { it.duration }, single, item.id,
-                    awaitSegment = { i -> ready.first { it > i } },
-                )
-            } catch (e: kotlinx.coroutines.CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                android.util.Log.e("VooDoo", "unión en paralelo falló", e)
-                false
+        val session = muxSessions[item.id]?.takeIf { it.job.isActive } ?: run {
+            val ready = kotlinx.coroutines.flow.MutableStateFlow(done)
+            val job = muxScope.async {
+                try {
+                    remuxFast(
+                        segs.size, { segFile(it) }, initFile.takeIf { media.initUrl != null }, segs.map { it.duration }, single, item.id,
+                        awaitSegment = { i -> ready.first { it > i } },
+                    )
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    android.util.Log.e("VooDoo", "unión en paralelo falló", e)
+                    false
+                }
             }
+            MuxSession(ready, job).also { muxSessions[item.id] = it }
         }
+        session.ready.value = maxOf(session.ready.value, done)
 
         val index = File(folder, "index.m3u8")
         try {
@@ -290,7 +302,7 @@ class DownloadEngine(
                 }.awaitAll()
             }
             done += chunk.size
-            ready.value = done
+            session.ready.value = done
             bytes += sizes.sum()
             val now = SystemClock.elapsedRealtime()
             val speed = if (now > lastT) (bytes - lastB) * 1000 / (now - lastT) else 0
@@ -314,14 +326,13 @@ class DownloadEngine(
         sb.append("#EXT-X-ENDLIST\n")
         index.writeText(sb.toString())
         } catch (t: Throwable) {
-            // Pausa, error de red…: la unión en paralelo no debe quedarse esperando trozos que no llegarán.
-            muxScope.coroutineContext[kotlinx.coroutines.Job]?.cancel()
+            // Pausa o error de red: la sesión de unión se conserva (ver arriba); se limpia al cancelar o borrar.
             throw t
         }
 
         // Solo queda esperar a que la unión (que iba en paralelo) termine de añadir los últimos trozos.
         mutate(item.id) { it.copy(status = DownloadStatus.PROCESSING, speedBps = 0) }
-        val fast = try { mux.await() } finally { muxScope.coroutineContext[kotlinx.coroutines.Job]?.cancel() }
+        val fast = try { session.job.await() } finally { muxSessions.remove(item.id) }
         // Respaldo: si la copia directa no fue posible, se conserva la carpeta de trozos + lista, que se reproduce igual.
         // (Antes se probaba después con Transformer, pero su escritor nativo puede abortar la app con algunos vídeos.)
         if (fast) {
@@ -336,39 +347,6 @@ class DownloadEngine(
      * Une los trozos en un MP4 copiando las muestras tal cual (MediaExtractor → MediaMuxer). Es una copia de datos:
      * cuesta lo que tarda en leerse y escribirse el fichero, no recodifica nada.
      */
-    /** ¿Empieza la muestra por un código de inicio (00 00 01 o 00 00 00 01)? */
-    private fun annexB(a: ByteArray, n: Int): Boolean =
-        n > 4 && a[0].toInt() == 0 && a[1].toInt() == 0 && (a[2].toInt() == 1 || (a[2].toInt() == 0 && a[3].toInt() == 1))
-
-    /** Copia las unidades NAL a [out] con un código de inicio de 4 bytes cada una; descarta las vacías. Devuelve el tamaño. */
-    private fun normalizeAnnexB(a: ByteArray, n: Int, out: ByteArray): Int {
-        var o = 0
-        var i = 0
-        var start = -1 // inicio de la unidad en curso (tras su código de inicio)
-        fun flush(endExclusive: Int) {
-            var e = endExclusive
-            while (e > start && a[e - 1].toInt() == 0) e-- // ceros de relleno antes del siguiente código
-            val len = e - start
-            if (start >= 0 && len > 0 && o + 4 + len <= out.size) {
-                out[o] = 0; out[o + 1] = 0; out[o + 2] = 0; out[o + 3] = 1
-                System.arraycopy(a, start, out, o + 4, len)
-                o += 4 + len
-            }
-        }
-        while (i + 2 < n) {
-            if (a[i + 2].toInt() > 1) { i += 3; continue } // salto rápido: no puede haber código aquí
-            if (a[i].toInt() == 0 && a[i + 1].toInt() == 0 && a[i + 2].toInt() == 1) {
-                if (start >= 0) flush(i)
-                start = i + 3
-                i += 3
-            } else i++
-        }
-        if (start >= 0) flush(n)
-        return o
-    }
-
-    private val ADTS_RATES = intArrayOf(96000, 88200, 64000, 48000, 44100, 32000, 24000, 22050, 16000, 12000, 11025, 8000, 7350)
-
     private suspend fun remuxFast(
         count: Int, segFile: (Int) -> File, init: File?, durations: List<Double>, out: File, id: String,
         awaitSegment: suspend (Int) -> Unit = {},
@@ -431,39 +409,29 @@ class DownloadEngine(
                         // Muestras vacías o diminutas: el escritor MP4 nativo se cae (aborta la app) con ellas. Se saltan.
                         if (dst != null && n > (if (kind == "video") 4 else 0)) {
                             val rel = (ex.sampleTime - segStart).coerceAtLeast(0L)
-                            val adts = kind == "audio" && n >= 7 && (buf.get(0).toInt() and 0xFF) == 0xFF && (buf.get(1).toInt() and 0xF6) == 0xF0
+                            val adts = kind == "audio" && MuxUtil.isAdts(buf.array(), n)
                             if (adts) {
                                 // En los .ts el audio AAC llega en paquetes con VARIAS tramas ADTS seguidas, cada una con su
                                 // cabecera. Un MP4 necesita cada trama por separado y sin cabecera; si no, el audio (que marca
                                 // el ritmo del reproductor) avanza 16 veces más lento y el vídeo se queda parado.
-                                var pos = 0
-                                var k = 0
-                                while (pos + 7 <= n) {
-                                    val b1 = buf.get(pos + 1).toInt() and 0xFF
-                                    if ((buf.get(pos).toInt() and 0xFF) != 0xFF || (b1 and 0xF6) != 0xF0) break
-                                    val b2 = buf.get(pos + 2).toInt() and 0xFF
-                                    val hdr = if (b1 and 1 == 1) 7 else 9
-                                    val len = ((buf.get(pos + 3).toInt() and 0x03) shl 11) or ((buf.get(pos + 4).toInt() and 0xFF) shl 3) or
-                                        ((buf.get(pos + 5).toInt() and 0xE0) shr 5)
-                                    if (len <= hdr || pos + len > n) break
-                                    val rate = ADTS_RATES.getOrElse((b2 shr 2) and 0x0F) { 44100 }
-                                    val frameUs = 1024L * 1_000_000L / rate
+                                val bytes = buf.array()
+                                for ((k, fr) in MuxUtil.splitAdts(bytes, n).withIndex()) {
+                                    val frameUs = 1024L * 1_000_000L / fr.sampleRate
                                     val t = rel + k * frameUs
                                     // El audio nunca puede retroceder (el escritor lo rechaza): en las uniones entre trozos
                                     // se empuja lo justo para ir siempre después de la trama anterior.
                                     var ts = offsetUs + t
                                     if (ts < lastAudioUs + frameUs / 2) ts = lastAudioUs + frameUs // margen: el escritor redondea al reloj de la pista
                                     lastAudioUs = ts
-                                    info.set(pos + hdr, len - hdr, ts, android.media.MediaCodec.BUFFER_FLAG_KEY_FRAME)
+                                    info.set(fr.offset, fr.length, ts, android.media.MediaCodec.BUFFER_FLAG_KEY_FRAME)
                                     muxer.writeSampleData(dst, buf, info)
                                     if (t + frameUs > maxEnd) maxEnd = t + frameUs
-                                    pos += len; k++
                                 }
-                            } else if (kind == "video" && annexB(buf.array(), n)) {
+                            } else if (kind == "video" && MuxUtil.isAnnexB(buf.array(), n)) {
                                 // Vídeo H.264/H.265 con códigos de inicio: se reescribe con códigos uniformes de 4 bytes y sin
                                 // unidades vacías. El escritor MP4 nativo da por hecho ese formato; con códigos de 3 bytes
                                 // recorta datos y, en algunos vídeos, aborta la app entera.
-                                val m = normalizeAnnexB(buf.array(), n, nal)
+                                val m = MuxUtil.normalizeAnnexB(buf.array(), n, nal)
                                 if (m > 4) {
                                     info.set(0, m, offsetUs + rel, if (ex.sampleFlags and android.media.MediaExtractor.SAMPLE_FLAG_SYNC != 0) android.media.MediaCodec.BUFFER_FLAG_KEY_FRAME else 0)
                                     muxer.writeSampleData(dst, nalBuf, info)
@@ -619,14 +587,63 @@ class DownloadEngine(
         if (!r.file.renameTo(target)) {
             r.file.copyTo(target, overwrite = true); r.file.delete()
         }
+        // Con carpeta permanente elegida, el vídeo se guarda ALLÍ (y se borra el temporal): no se pierde al desinstalar.
+        var path = target.absolutePath
+        var size = target.length()
+        val tree = settings.flow.value.exportTreeUri
+        if (tree.isNotBlank()) {
+            mutate(id) { it.copy(status = DownloadStatus.PROCESSING, speedBps = 0) }
+            runCatching { Exporter.copy(ctx, tree, target, target.name) }
+                .onSuccess { uri -> path = uri; target.delete() }
+                .onFailure { android.util.Log.e("VooDoo", "no se pudo guardar en la carpeta permanente; queda en la privada", it) }
+        }
         mutate(id) {
             it.copy(
-                status = DownloadStatus.COMPLETED, filePath = target.absolutePath, bytesDownloaded = target.length(),
-                totalBytes = target.length(), speedBps = 0, error = null,
+                status = DownloadStatus.COMPLETED, filePath = path, bytesDownloaded = size,
+                totalBytes = size, speedBps = 0, error = null,
             )
         }
         persist()
         notifyDone()
+    }
+
+    /** Mueve a la carpeta permanente los vídeos que aún están en la privada. Devuelve (movidos, fallidos, omitidos). */
+    fun moveToFolder(items: List<DownloadItem>): Triple<Int, Int, Int> {
+        val tree = settings.flow.value.exportTreeUri
+        var ok = 0; var failed = 0; var skipped = 0
+        for (it in items) {
+            val p = it.filePath
+            val f = p?.let { x -> File(x) }
+            if (p == null || Exporter.isDocUri(p) || f == null || !f.isFile || f.name.endsWith(".m3u8")) { skipped++; continue }
+            runCatching { Exporter.copy(ctx, tree, f, f.name) }
+                .onSuccess { uri ->
+                    mutate(it.id) { x -> x.copy(filePath = uri) }
+                    f.delete(); ok++
+                }.onFailure { failed++ }
+        }
+        persist()
+        return Triple(ok, failed, skipped)
+    }
+
+    /** Añade a la lista los vídeos que ya hay en la carpeta permanente (p. ej. tras reinstalar la app). Devuelve cuántos. */
+    fun adoptFromFolder(): Int {
+        val tree = settings.flow.value.exportTreeUri
+        if (tree.isBlank()) return 0
+        val known = _items.value.mapNotNull { it.filePath }.toSet()
+        var added = 0
+        for ((uri, name, size) in Exporter.list(ctx, tree)) {
+            if (uri in known) continue
+            _items.update { l ->
+                l + DownloadItem(
+                    id = "loc-" + System.nanoTime().toString(36), title = name.substringBeforeLast('.'), url = "", pageUrl = "",
+                    kind = MediaKind.MP4, label = "Carpeta", status = DownloadStatus.COMPLETED, bytesDownloaded = size,
+                    totalBytes = size, filePath = uri, createdAt = System.currentTimeMillis(),
+                )
+            }
+            added++
+        }
+        if (added > 0) persist()
+        return added
     }
 
     private fun sanitize(s: String): String =
@@ -648,7 +665,7 @@ class DownloadEngine(
         json.decodeFromString<List<DownloadItem>>(store.readText())
     }.getOrDefault(emptyList()).mapNotNull {
         when {
-            it.status == DownloadStatus.COMPLETED && it.filePath?.let { p -> File(p).exists() } != true -> null
+            it.status == DownloadStatus.COMPLETED && it.filePath?.let { p -> if (Exporter.isDocUri(p)) Exporter.exists(ctx, p) else File(p).exists() } != true -> null
             it.status == DownloadStatus.DOWNLOADING || it.status == DownloadStatus.QUEUED || it.status == DownloadStatus.PROCESSING -> it.copy(status = DownloadStatus.PAUSED, speedBps = 0)
             else -> it
         }

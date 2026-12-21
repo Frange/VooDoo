@@ -61,6 +61,10 @@ fun FinishedScreen(platform: VooDooPlatform) {
                     style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f),
                 )
                 IconButton(onClick = { selected = done.map { it.id }.toSet() }) { Icon(Icons.Default.SelectAll, "Seleccionar todo") }
+                IconButton(onClick = {
+                    platform.exportToFolder(done.filter { it.id in validSelected })
+                    selected = emptySet()
+                }) { Icon(Icons.Default.Save, "Mover a mi carpeta permanente") }
                 IconButton(onClick = { confirmDelete = true }) { Icon(Icons.Default.Delete, "Eliminar seleccionados") }
             }
         } else {

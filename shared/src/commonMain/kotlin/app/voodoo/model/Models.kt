@@ -90,6 +90,10 @@ data class AppSettings(
     val minSizeMb: Int = 20,
     /** Segundos que saltan los dobles toques del reproductor. */
     val seekSeconds: Int = 10,
+    /** Carpeta (elegida por el usuario) donde se guardan copias de los vídeos; sobrevive a desinstalar la app. */
+    val exportTreeUri: String = "",
+    /** Al abrir la app se recuperan las pestañas que había abiertas. */
+    val restoreTabs: Boolean = true,
     /** Guarda las páginas visitadas para sugerirlas al escribir en la barra. */
     val saveHistory: Boolean = true,
     /** Sitios donde se permiten siempre las ventanas emergentes (logins, paneles, filtros…). */

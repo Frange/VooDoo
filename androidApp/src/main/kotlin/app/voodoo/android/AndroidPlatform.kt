@@ -60,8 +60,11 @@ class AndroidPlatform(private val ctx: Context) : VooDooPlatform {
                 val r = MediaMetadataRetriever()
                 try {
                     // En descargas HLS el "fichero" es la lista; la miniatura se saca del primer trozo.
-                    val src = if (path.endsWith(".m3u8")) File(path).parentFile?.listFiles { f -> f.name.startsWith("seg") }?.minByOrNull { it.name }?.absolutePath ?: path else path
-                    r.setDataSource(src)
+                    if (Exporter.isDocUri(path)) r.setDataSource(ctx, android.net.Uri.parse(path))
+                    else {
+                        val src = if (path.endsWith(".m3u8")) File(path).parentFile?.listFiles { f -> f.name.startsWith("seg") }?.minByOrNull { it.name }?.absolutePath ?: path else path
+                        r.setDataSource(src)
+                    }
                     val dur = r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L
                     r.getScaledFrameAtTime(dur * 100, MediaMetadataRetriever.OPTION_CLOSEST_SYNC, 360, 202)
                 } finally {
@@ -77,6 +80,38 @@ class AndroidPlatform(private val ctx: Context) : VooDooPlatform {
     override fun installUpdate() = Graph.updater.install()
 
     override fun refreshBlocklist() { scope.launch { Graph.blocker.refreshRemote() } }
+
+    // ---------- copia de vídeos a una carpeta elegida ----------
+    override fun pickExportFolder() {
+        ExportBridge.pickFolder?.invoke { uri ->
+            if (uri != null) {
+                Graph.settings.update { it.copy(exportTreeUri = uri) }
+                // Si en esa carpeta ya hay vídeos de VooDoo (p. ej. tras reinstalar), reaparecen en el Reproductor.
+                scope.launch {
+                    val n = withContext(Dispatchers.IO) { Graph.engine.adoptFromFolder() }
+                    toast(if (n > 0) "Recuperados $n vídeos de la carpeta" else "Carpeta lista: los vídeos nuevos se guardarán allí")
+                }
+            }
+        }
+    }
+
+    override fun exportFolderLabel(uri: String): String = Exporter.label(ctx, uri)
+
+    private fun toast(msg: String) = android.os.Handler(android.os.Looper.getMainLooper()).post {
+        android.widget.Toast.makeText(ctx, msg, android.widget.Toast.LENGTH_LONG).show()
+    }
+
+    override fun exportToFolder(items: List<DownloadItem>) {
+        if (Graph.settings.flow.value.exportTreeUri.isBlank()) { toast("Primero elige la carpeta en Ajustes → Vídeo"); return }
+        scope.launch {
+            val (ok, failed, skipped) = withContext(Dispatchers.IO) { Graph.engine.moveToFolder(items) }
+            toast(buildString {
+                append("Movidos a tu carpeta: $ok")
+                if (skipped > 0) append(" · sin mover (ya estaban allí o no son un solo fichero): $skipped")
+                if (failed > 0) append(" · con error: $failed")
+            })
+        }
+    }
 
     // ---------- galería ----------
     private val _import = kotlinx.coroutines.flow.MutableStateFlow<ImportState>(ImportState.Idle)
