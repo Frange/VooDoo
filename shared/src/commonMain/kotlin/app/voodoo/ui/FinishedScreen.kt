@@ -25,6 +25,7 @@ import androidx.compose.ui.unit.dp
 import app.voodoo.VooDooPlatform
 import app.voodoo.model.DownloadItem
 import app.voodoo.model.DownloadStatus
+import app.voodoo.model.VideoInfo
 
 private enum class Sort(val label: String) {
     RECENT("Recientes"), BIGGEST("Mayor tamaño"), SMALLEST("Menor tamaño"), NAME("Nombre")
@@ -110,12 +111,13 @@ fun FinishedScreen(platform: VooDooPlatform) {
                             if (selecting) {
                                 Checkbox(checked = isSel, onCheckedChange = { selected = if (isSel) validSelected - item.id else validSelected + item.id })
                             }
-                            Thumb(platform, item)
+                            val info by produceState<VideoInfo?>(null, item.id, item.filePath) { value = platform.videoInfo(item) }
+                            Thumb(info, loading = info == null)
                             Spacer(Modifier.width(12.dp))
                             Column(Modifier.weight(1f)) {
                                 Text(item.title, style = MaterialTheme.typography.titleSmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
                                 Spacer(Modifier.height(2.dp))
-                                Text("${item.label} · ${formatBytes(item.bytesDownloaded)}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                Text("${item.label} · ${formatBytes(item.bytesDownloaded)}${info?.durationMs?.takeIf { it > 0 }?.let { " · " + formatDurationMs(it) } ?: ""}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                             }
                             if (!selecting) {
                                 IconButton(onClick = { selected = setOf(item.id); confirmDelete = true }) { Icon(Icons.Default.Delete, "Eliminar") }
@@ -140,13 +142,27 @@ fun FinishedScreen(platform: VooDooPlatform) {
 }
 
 @Composable
-private fun Thumb(platform: VooDooPlatform, item: DownloadItem) {
-    val bmp by produceState<ImageBitmap?>(null, item.id) { value = platform.thumbnail(item) }
+private fun Thumb(info: VideoInfo?, loading: Boolean) {
     Box(
-        Modifier.size(width = 120.dp, height = 68.dp).clip(RoundedCornerShape(10.dp)).background(MaterialTheme.colorScheme.surfaceVariant),
+        Modifier.size(width = 132.dp, height = 74.dp).clip(RoundedCornerShape(10.dp)).background(MaterialTheme.colorScheme.surfaceVariant),
         contentAlignment = Alignment.Center,
     ) {
-        bmp?.let { Image(it, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop) }
-        Icon(Icons.Default.PlayCircle, null, tint = MaterialTheme.colorScheme.onSurface.copy(alpha = .85f))
+        info?.thumbnail?.let { Image(it, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop) }
+        if (info?.thumbnail == null) {
+            Icon(
+                if (loading) Icons.Default.HourglassEmpty else Icons.Default.PlayCircle, null,
+                tint = MaterialTheme.colorScheme.onSurface.copy(alpha = .6f),
+            )
+        }
+        val dur = info?.durationMs ?: 0L
+        if (dur > 0) {
+            Text(
+                formatDurationMs(dur),
+                style = MaterialTheme.typography.labelSmall, color = androidx.compose.ui.graphics.Color.White,
+                modifier = Modifier.align(Alignment.BottomEnd).padding(4.dp)
+                    .background(androidx.compose.ui.graphics.Color(0xB3000000), RoundedCornerShape(4.dp))
+                    .padding(horizontal = 5.dp, vertical = 1.dp),
+            )
+        }
     }
 }

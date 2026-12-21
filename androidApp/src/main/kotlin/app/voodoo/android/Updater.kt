@@ -30,6 +30,15 @@ class Updater(
     private val _state = MutableStateFlow<UpdateState>(UpdateState.Idle)
     val state: StateFlow<UpdateState> = _state.asStateFlow()
 
+    companion object { const val DEFAULT_REPO = "Frange/VooDoo" }
+
+    /** Al volver a la app (p. ej. tras dar el permiso de instalar), continúa la instalación si ya se puede. */
+    fun resumeIfPermitted() {
+        if (pendingVersion == null || !apk.exists()) return
+        val st = _state.value
+        if ((st is UpdateState.Error || st is UpdateState.ReadyToInstall) && ctx.packageManager.canRequestPackageInstalls()) install()
+    }
+
     private var assetId: Long = 0
     private var lastCheck = 0L
 
@@ -39,7 +48,7 @@ class Updater(
     private val apk = File(ctx.cacheDir, "updates/voodoo-update.apk")
 
     private fun api(path: String, accept: String = "application/vnd.github+json"): Request.Builder {
-        val repo = settings.flow.value.updateRepo
+        val repo = settings.flow.value.updateRepo.ifBlank { DEFAULT_REPO } // en blanco = el repositorio oficial
         val token = secrets.get("github_token")?.takeIf { it.isNotBlank() }
         if (!Regex("[\\w.-]+/[\\w.-]+").matches(repo)) throw IOException("Repositorio no válido (usuario/repo)")
         // Token opcional: con repo público no hace falta; con repo privado sí (solo lectura).
@@ -135,8 +144,11 @@ class Updater(
 
     fun install() {
         // 1) Permiso para instalar apps desde VooDoo: si falta, el instalador "cierra" la app y no instala nada.
+        // Las pantallas del sistema (permiso, confirmación) sacan a VooDoo de primer plano: sin esto, al volver pediría la
+        // huella/PIN otra vez y la instalación parecería "saltarse".
+        AppLock.grace(180_000)
         if (!ctx.packageManager.canRequestPackageInstalls()) {
-            _state.value = UpdateState.Error("Falta el permiso para instalar. Activa «Permitir de esta fuente» para VooDoo, vuelve a la app y pulsa Reintentar.")
+            _state.value = UpdateState.Error("Falta el permiso para instalar. Activa «Permitir de esta fuente» para VooDoo, vuelve a la app y la instalación continuará sola.")
             runCatching {
                 ctx.startActivity(
                     Intent(android.provider.Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, android.net.Uri.parse("package:${ctx.packageName}"))

@@ -37,7 +37,11 @@ fun UpdateGate() {
                     Text("Preparando la descarga…")
                 }
                 is UpdateState.ReadyToInstall -> {
-                    Text("Instalando… Si no aparece la confirmación del sistema, pulsa el botón.", textAlign = TextAlign.Center)
+                    Text(
+                        "Instalando… Android te pedirá confirmar. Si sale Google Play Protect (\"app bloqueada\" o \"escanear\"), " +
+                            "elige «Instalar de todos modos» (en «Más detalles»). Si no aparece nada, pulsa el botón.",
+                        textAlign = TextAlign.Center,
+                    )
                     Button(onClick = { scope.launch { Graph.updater.retry() } }) { Text("Instalar ahora") }
                 }
                 is UpdateState.Error -> {

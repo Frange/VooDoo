@@ -109,6 +109,7 @@ class DownloadEngine(
         val item = get(id)
         jobs[id]?.cancel()
         muxSessions.remove(id)?.job?.cancel()
+        runCatching { File(ctx.cacheDir, "thumbs/$id.jpg").delete(); ctx.getSharedPreferences("voodoo_durations", Context.MODE_PRIVATE).edit().remove(id).apply() }
         _items.update { l -> l.filterNot { it.id == id } }
         File(dir, "$id.part").delete()
         File(dir, "$id.hls").deleteRecursively()

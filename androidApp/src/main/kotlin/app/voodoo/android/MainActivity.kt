@@ -78,7 +78,8 @@ class MainActivity : FragmentActivity() {
         super.onStart()
         // Actualización automática y obligatoria: al abrir/volver a la app (máx. cada 5 min) se comprueba la última release.
         lifecycleScope.launch {
-            if (Graph.settings.flow.value.updateRepo.isNotBlank()) Graph.updater.checkAndApply()
+            Graph.updater.resumeIfPermitted()
+            Graph.updater.checkAndApply()
         }
         // La lista de bloqueo se renueva sola cada semana (y se descarga la primera vez que hay conexión).
         lifecycleScope.launch { if (Graph.settings.flow.value.blockAds) runCatching { Graph.blocker.refreshIfStale() } }

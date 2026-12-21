@@ -102,6 +102,9 @@ data class AppSettings(
     val unprotectedSites: List<String> = emptyList(),
 )
 
+/** Miniatura y duración de un vídeo ya descargado. */
+class VideoInfo(val thumbnail: androidx.compose.ui.graphics.ImageBitmap?, val durationMs: Long)
+
 /** Un vídeo de la galería del móvil (MediaStore). */
 data class GalleryVideo(
     val id: Long,

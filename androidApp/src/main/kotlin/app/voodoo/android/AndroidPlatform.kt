@@ -52,26 +52,73 @@ class AndroidPlatform(private val ctx: Context) : VooDooPlatform {
         )
     }
 
-    override suspend fun thumbnail(item: DownloadItem): ImageBitmap? {
-        val path = item.filePath ?: return null
-        thumbs.get(path)?.let { return it.asImageBitmap() }
-        return withContext(Dispatchers.IO) {
-            runCatching {
-                val r = MediaMetadataRetriever()
-                try {
-                    // En descargas HLS el "fichero" es la lista; la miniatura se saca del primer trozo.
-                    if (Exporter.isDocUri(path)) r.setDataSource(ctx, android.net.Uri.parse(path))
-                    else {
-                        val src = if (path.endsWith(".m3u8")) File(path).parentFile?.listFiles { f -> f.name.startsWith("seg") }?.minByOrNull { it.name }?.absolutePath ?: path else path
-                        r.setDataSource(src)
-                    }
-                    val dur = r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L
-                    r.getScaledFrameAtTime(dur * 100, MediaMetadataRetriever.OPTION_CLOSEST_SYNC, 360, 202)
-                } finally {
-                    r.release()
+    override suspend fun thumbnail(item: DownloadItem): ImageBitmap? = videoInfo(item).thumbnail
+
+    private val infoCache = HashMap<String, VideoInfo>()
+    private val thumbDir get() = File(ctx.cacheDir, "thumbs").apply { mkdirs() }
+    private val durPrefs get() = ctx.getSharedPreferences("voodoo_durations", Context.MODE_PRIVATE)
+
+    override suspend fun videoInfo(item: DownloadItem): VideoInfo {
+        val path = item.filePath ?: return VideoInfo(null, 0)
+        synchronized(infoCache) { infoCache[item.id]?.let { return it } }
+        val info = withContext(Dispatchers.IO) {
+            val jpg = File(thumbDir, item.id + ".jpg")
+            val savedDur = durPrefs.getLong(item.id, -1L)
+            // 1) Lo ya calculado en una ocasión anterior.
+            if (jpg.exists() && savedDur >= 0) {
+                val bmp = runCatching { android.graphics.BitmapFactory.decodeFile(jpg.absolutePath) }.getOrNull()
+                if (bmp != null) return@withContext VideoInfo(bmp.asImageBitmap(), savedDur)
+            }
+            // 2) Se calcula ahora.
+            val r = MediaMetadataRetriever()
+            try {
+                if (Exporter.isDocUri(path)) r.setDataSource(ctx, android.net.Uri.parse(path))
+                else {
+                    // En descargas HLS (carpeta de trozos) el "fichero" es la lista; se saca el fotograma del primer trozo.
+                    val src = if (path.endsWith(".m3u8")) File(path).parentFile?.listFiles { f -> f.name.startsWith("seg") }?.minByOrNull { it.name }?.absolutePath ?: path else path
+                    r.setDataSource(src)
                 }
-            }.getOrNull()?.also { thumbs.put(path, it) }?.asImageBitmap()
+                val dur = r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L
+                val bmp = representativeFrame(r, dur)
+                if (bmp != null) {
+                    runCatching { jpg.outputStream().use { bmp.compress(Bitmap.CompressFormat.JPEG, 82, it) } }
+                    durPrefs.edit().putLong(item.id, dur).apply()
+                }
+                VideoInfo(bmp?.asImageBitmap(), dur)
+            } catch (e: Exception) {
+                VideoInfo(null, 0)
+            } finally {
+                runCatching { r.release() }
+            }
         }
+        if (info.thumbnail != null) synchronized(infoCache) { infoCache[item.id] = info }
+        return info
+    }
+
+    /** Un fotograma que muestre algo: prueba varios puntos del vídeo y se queda con el primero que no sea (casi) negro. */
+    private fun representativeFrame(r: MediaMetadataRetriever, durMs: Long): Bitmap? {
+        var best: Bitmap? = null
+        var bestLuma = -1
+        for (pct in intArrayOf(10, 25, 40, 55, 70)) {
+            val bmp = runCatching {
+                r.getScaledFrameAtTime(durMs * 10L * pct, MediaMetadataRetriever.OPTION_CLOSEST_SYNC, 480, 270)
+            }.getOrNull() ?: continue
+            val luma = averageLuma(bmp)
+            if (luma > bestLuma) { best?.recycle(); best = bmp; bestLuma = luma } else bmp.recycle()
+            if (bestLuma >= 28) break // suficientemente claro
+        }
+        return best
+    }
+
+    private fun averageLuma(b: Bitmap): Int {
+        val s = Bitmap.createScaledBitmap(b, 16, 9, true)
+        var sum = 0L
+        for (y in 0 until 9) for (x in 0 until 16) {
+            val c = s.getPixel(x, y)
+            sum += (android.graphics.Color.red(c) * 299 + android.graphics.Color.green(c) * 587 + android.graphics.Color.blue(c) * 114) / 1000
+        }
+        if (s !== b) s.recycle()
+        return (sum / (16 * 9)).toInt()
     }
 
     override fun setUpdateToken(token: String) = Graph.secrets.put("github_token", token)

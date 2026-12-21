@@ -26,6 +26,8 @@ interface VooDooPlatform {
     fun delete(id: String)
     fun play(item: DownloadItem)
     suspend fun thumbnail(item: DownloadItem): ImageBitmap?
+    /** Miniatura (un fotograma representativo) y duración. Se guardan en disco: solo se calculan una vez por vídeo. */
+    suspend fun videoInfo(item: DownloadItem): VideoInfo
 
     fun setUpdateToken(token: String)
     fun checkForUpdates()

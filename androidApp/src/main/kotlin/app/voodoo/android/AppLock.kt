@@ -20,6 +20,10 @@ object AppLock : DefaultLifecycleObserver {
     var autoPrompted = false
 
     private var backgroundAt = 0L
+    private var graceUntil = 0L
+
+    /** Durante este tiempo, volver a la app no la bloquea (se usa al ir a las pantallas del sistema de instalación). */
+    fun grace(ms: Long) { graceUntil = SystemClock.elapsedRealtime() + ms }
 
     fun install() {
         ProcessLifecycleOwner.get().lifecycle.addObserver(this)
@@ -30,7 +34,7 @@ object AppLock : DefaultLifecycleObserver {
     }
 
     override fun onStart(owner: LifecycleOwner) {
-        if (!locked && backgroundAt != 0L) {
+        if (!locked && backgroundAt != 0L && SystemClock.elapsedRealtime() > graceUntil) {
             val timeout = Graph.settings.flow.value.lockTimeoutSec * 1000L
             if (SystemClock.elapsedRealtime() - backgroundAt >= timeout) lock()
         }
