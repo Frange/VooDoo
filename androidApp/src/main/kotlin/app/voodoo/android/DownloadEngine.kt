@@ -125,6 +125,11 @@ class DownloadEngine(
 
     fun delete(id: String) = cancel(id)
 
+    fun setRating(ids: Set<String>, stars: Int) {
+        _items.update { l -> l.map { if (it.id in ids) it.copy(rating = stars) else it } }
+        persist()
+    }
+
     /** Mueve vídeos a un grupo del Reproductor (null = sin grupo). */
     fun setGroup(ids: Set<String>, groupId: String?) {
         _items.update { l -> l.map { if (it.id in ids) it.copy(groupId = groupId) else it } }

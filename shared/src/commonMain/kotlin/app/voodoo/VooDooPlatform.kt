@@ -43,6 +43,9 @@ interface VooDooPlatform {
     /** Mueve vídeos a un grupo (null = sacarlos de cualquier grupo). */
     fun moveToGroup(itemIds: Set<String>, groupId: String?)
 
+    /** Puntúa vídeos como favoritos: 1..5 estrellas, 0 = quitar de favoritos. */
+    fun rate(itemIds: Set<String>, stars: Int)
+
     fun refreshBlocklist()
     // ---- importar vídeos de la galería (mover a la carpeta oculta de VooDoo) ----
     val importState: StateFlow<ImportState>

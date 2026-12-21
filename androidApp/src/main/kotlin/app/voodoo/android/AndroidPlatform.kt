@@ -137,6 +137,8 @@ class AndroidPlatform(private val ctx: Context) : VooDooPlatform {
     }
     override fun moveToGroup(itemIds: Set<String>, groupId: String?) = Graph.engine.setGroup(itemIds, groupId)
 
+    override fun rate(itemIds: Set<String>, stars: Int) = Graph.engine.setRating(itemIds, stars.coerceIn(0, 5))
+
     override fun refreshBlocklist() { scope.launch { Graph.blocker.refreshRemote() } }
 
     // ---------- copia de vídeos a una carpeta elegida ----------

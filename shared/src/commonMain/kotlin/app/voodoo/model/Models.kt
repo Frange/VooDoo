@@ -55,6 +55,8 @@ data class DownloadItem(
     val createdAt: Long = 0,
     /** Grupo del Reproductor al que pertenece (null = sin grupo). */
     val groupId: String? = null,
+    /** Favorito: 0 = no, 1..5 = estrellas. */
+    val rating: Int = 0,
 ) {
     /** 0..1, o -1 si no se puede calcular. */
     val progress: Float
@@ -94,6 +96,10 @@ data class AppSettings(
     val seekSeconds: Int = 10,
     /** Carpeta (elegida por el usuario) donde se guardan copias de los vídeos; sobrevive a desinstalar la app. */
     val exportTreeUri: String = "",
+    /** Reproductor: vídeos por fila (1 = listado, 2, 3 o 4 = cuadrícula). */
+    val gridColumns: Int = 1,
+    /** Reproductor: los favoritos (más estrellas) salen antes. */
+    val favoritesFirst: Boolean = false,
     /** Al abrir la app se recuperan las pestañas que había abiertas. */
     val restoreTabs: Boolean = true,
     /** Guarda las páginas visitadas para sugerirlas al escribir en la barra. */
